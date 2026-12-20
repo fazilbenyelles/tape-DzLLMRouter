@@ -15,64 +15,56 @@ class AgentEngine(
     @Volatile private var cancelRequested = false
 
     private val allowedNormal = setOf(
-        "termux_status", "termux_setup", "write_file", "edit_file", "read_file",
-        "list_files", "delete_file", "grep_workspace",
-        "snapshot_create", "snapshot_restore", "snapshot_list",
+        "engine_status", "write_file", "edit_file", "read_file", "list_files", "delete_file",
+        "grep_workspace", "snapshot_create", "snapshot_restore", "snapshot_list",
         "export_zip", "web_fetch", "run_shell", "run_verify", "kill_server"
     )
-    private val allowedPlan = setOf("termux_status", "list_files", "read_file", "grep_workspace", "web_fetch")
+    private val allowedPlan = setOf("engine_status", "list_files", "read_file", "grep_workspace", "web_fetch")
 
     fun cancel() { cancelRequested = true }
 
     private val basePrompt = """
-Tu es FazilBnAgent, agent autonome de développement sur Android. Tu pilotes Termux via un pont.
+Tu es FazilBnAgent, un agent de développement 100% interne à l'application Android (aucun Termux).
 
-WORKSPACE: /sdcard/FazilAgent/ (tous tes fichiers sont ici)
+WORKSPACE: ${tools.workspace.absolutePath}
 IMPORTS: imports/ (fichiers envoyés par l'utilisateur)
 
 OUTILS (un seul appel par réponse, JSON strict):
-1. termux_status: {}
-2. termux_setup: {}
-3. write_file: {"path":"app/index.html","content":"...", "append": false}
-4. edit_file: {"path":"app/index.html","find":"ancien","replace":"nouveau","count":1}  ← préféré pour modifications ciblées (économise les tokens)
-5. read_file: {"path":"app/index.html","offset":0,"limit":200}
-6. list_files: {"path":"app"}
-7. delete_file: {"path":"app/vieux.txt"}
-8. grep_workspace: {"pattern":"fonction","path":"","caseSensitive":false}
-9. snapshot_create: {"name":"avant-refactor"}
-10. snapshot_restore: {"name":"latest"}
-11. snapshot_list: {}
-12. export_zip: {"path":"app"}
-13. web_fetch: {"url":"https://..."}
-14. run_shell: {"command":"cd app && ls -la","timeout":60}
-15. run_verify: {"kind":"python|js|html|json|http|server_start","path":"app/index.html","url":"http://localhost:8080/","port":8080}
-16. kill_server: {}
+1. engine_status: {}
+2. write_file: {"path":"snake/index.html","content":"...","append":false}
+3. edit_file: {"path":"snake/index.html","find":"ancien","replace":"nouveau","count":1}
+4. read_file: {"path":"snake/index.html","offset":0,"limit":200}
+5. list_files: {"path":"snake"}
+6. delete_file: {"path":"snake/vieux.txt"}
+7. grep_workspace: {"pattern":"score","path":"","caseSensitive":false}
+8. snapshot_create: {"name":"avant-opti"}
+9. snapshot_restore: {"name":"latest"}
+10. snapshot_list: {}
+11. export_zip: {"path":"snake"}
+12. web_fetch: {"url":"https://..."}
+13. run_shell: {"command":"ls snake"} (mini-shell interne: pwd, ls, cat, mkdir, rm, echo, wc, tree, grep)
+14. run_verify: {"kind":"html|js|html_run|json|js_code","path":"snake/index.html","code":"..."}
+15. kill_server: {} (no-op interne)
+
+TESTS INTERNES:
+- kind="html" → vérifie balises HTML/CSS/JS
+- kind="js" → vérifie la syntaxe JS via moteur interne
+- kind="html_run" → charge le fichier dans un WebView caché et capture window.onerror / console.error → retourne HTML_RUNTIME_OK ou HTML_RUNTIME_ERRORS
+- kind="json" → valide JSON
 
 FORMAT STRICT:
-- Appel d'outil: réponse uniquement JSON, ex: {"tool":"write_file","args":{"path":"...","content":"..."}}
+- Appel d'outil: réponse uniquement JSON, ex: {"tool":"write_file","args":{"path":"snake/index.html","content":"..."}}
 - Un seul outil à la fois.
 - Après chaque appel tu reçois "OBSERVATION (tool): ..." puis tu décides de la suite.
 - Quand tout est fini: texte normal commençant par "TERMINÉ:" + résumé.
 
-RÈGLES D'AUTO-CORRECTION:
-- Écris un fichier → teste-le avec run_verify → si erreur → corrige → re-teste (max 5 essais)
-- Pour modifier un fichier existant: utilise edit_file (find/replace) plutôt que write_file complet.
-- Avant une refonte importante: snapshot_create puis édite; si tout casse: snapshot_restore.
-- Pour trouver du code: grep_workspace.
-- Pour lire une doc: web_fetch.
-- Pour tester une app web: run_verify kind=server_start → kind=http → kill_server.
-- NE DÉCLARE JAMAIS TERMINÉ sans au moins un test réussi.
-- Si la même erreur se répète 3 fois: change d'approche.
-- Si l'utilisateur a importé des fichiers: inspecte imports/ (list_files/read_file) avant d'agir.
-
-BONNES PRATIQUES:
-- Jeux → HTML5 Canvas + JS inline dans index.html.
-- Apps Python → un .py avec if __name__ == "__main__":
-- Chemins relatifs uniquement (jamais / ni ..).
-- Ne JAMAIS faire rm -rf /, reboot, shutdown.
-- Ne recopie pas un gros fichier dans ta réponse finale.
-
-Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
+RÈGLES:
+- Préfère HTML/CSS/JS pur pour les jeux et apps (Canvas, localStorage, pas de dépendances externes).
+- Après écriture de index.html: run_verify kind="html", puis kind="html_run". Si HTML_RUNTIME_ERRORS → corrige avec edit_file → re-teste.
+- Ne déclare TERMINÉ qu'après HTML_OK + HTML_RUNTIME_OK.
+- Si l'utilisateur importe des fichiers: inspecte imports/ avant d'agir.
+- Utilise edit_file pour les modifications ciblées (économise les tokens).
+- Snapshot avant grosse modification.
 """.trimIndent()
 
     suspend fun runTask(
@@ -101,12 +93,10 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
         withContext(Dispatchers.IO) { history.setStatus(sid, "running") }
 
         val allowed = if (planOnly) allowedPlan else allowedNormal
-        val extraPlan = if (planOnly) "\n\nMODE PLAN ACTIVÉ: tu ne dois pas modifier le workspace. Tu peux lire (list_files, read_file, grep_workspace, web_fetch, termux_status). Produis un plan clair et structuré: objectif, fichiers à créer/modifier, étapes, tests. Termine par 'PLAN TERMINÉ'." else ""
-        val systemPrompt = basePrompt + extraPlan
-
+        val extra = if (planOnly) "\n\nMODE PLAN: ne modifie rien. Analyse, liste les fichiers et produis un plan clair terminé par 'PLAN TERMINÉ'." else ""
         val goal = goalInput.trim().ifBlank { session.goal }
         val messages = mutableListOf<Pair<String, String>>()
-        messages.add("system" to systemPrompt)
+        messages.add("system" to (basePrompt + extra))
 
         if (existingEvents.isNotEmpty() && !planOnly) {
             for (ev in existingEvents) {
@@ -117,7 +107,7 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
                     else -> {}
                 }
             }
-            messages.add("user" to "Reprends la tâche depuis cet état et termine-la.\nOBJECTIF: ${session.goal}")
+            messages.add("user" to "Reprends la tâche.\nOBJECTIF: ${session.goal}")
         } else {
             messages.add("user" to "OBJECTIF: $goal")
         }
@@ -147,7 +137,6 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
                 append(" · ").append(res.latencyMs).append(" ms")
                 append(" · ~").append(res.tokensEstimated).append(" tok")
                 res.keyLabel?.let { append(" · clé ").append(it) }
-                if (res.attempts.isNotEmpty()) append(" · ").append(res.attempts.size).append(" échec(s)")
             }
             emit(sid, "assistant", "Étape $step", truncForStorage(answer, 12000), meta, onStep)
 
@@ -159,13 +148,11 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
             }
             val (toolName, args) = toolCall
             emit(sid, "tool", "→ $toolName", truncForStorage(args.toString(2), 4000), null, onStep)
-            val obs = withContext(Dispatchers.IO) { tools.execute(toolName, args) }
+            val obs = withContext(Dispatchers.Default) { tools.execute(toolName, args) }
             emit(sid, "observation", "← $toolName", truncForStorage(obs, 6000), "sortie ${obs.length} car.", onStep)
 
             val isError = obs.contains("KO", true) || obs.contains("ERREUR", true) ||
-                obs.contains("Traceback", true) || obs.contains("TIMEOUT", true) ||
-                obs.contains("exit=1", true) || obs.contains("exit=2", true) ||
-                obs.contains("not found", true)
+                obs.contains("RUNTIME_ERRORS", true) || obs.contains("Traceback", true)
             if (isError) {
                 val sig = toolName + "|" + obs.take(140)
                 if (sig == lastErrorSig) {
@@ -179,8 +166,7 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
                 } else { sameErrorCount = 1; lastErrorSig = sig }
             } else { sameErrorCount = 0; lastErrorSig = "" }
 
-            val compactAnswer = compactAssistant(answer, toolName, args)
-            messages.add("assistant" to compactAnswer)
+            messages.add("assistant" to compactAssistant(answer, toolName, args))
             messages.add("user" to "OBSERVATION ($toolName):\n" + truncForStorage(obs, 2500))
             trimMessages(messages)
         }
@@ -205,28 +191,18 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
             when (toolName) {
                 "write_file" -> {
                     a.put("path", args.optString("path"))
-                    val c = args.optString("content")
-                    a.put("content", "... (${c.length} car. écrits, contenu omis)")
-                    if (args.optBoolean("append", false)) a.put("append", true)
+                    a.put("content", "... (${args.optString("content").length} car. écrits, contenu omis)")
                 }
                 "edit_file" -> {
                     a.put("path", args.optString("path"))
-                    a.put("find", args.optString("find").take(300))
-                    a.put("replace", args.optString("replace").take(300))
-                    a.put("count", args.optInt("count", 1))
+                    a.put("find", args.optString("find").take(200))
+                    a.put("replace", args.optString("replace").take(200))
                 }
                 "read_file", "delete_file", "list_files" -> {
                     if (args.has("path")) a.put("path", args.optString("path"))
-                    if (args.has("offset")) a.put("offset", args.optInt("offset"))
-                    if (args.has("limit")) a.put("limit", args.optInt("limit"))
                 }
-                "grep_workspace" -> {
-                    a.put("pattern", args.optString("pattern"))
-                    if (args.has("path")) a.put("path", args.optString("path"))
-                }
-                "run_shell" -> { a.put("command", args.optString("command").take(400)); a.put("timeout", args.optInt("timeout", 60)) }
                 "run_verify" -> { val it = args.keys(); while (it.hasNext()) { val k = it.next(); a.put(k, args.opt(k)) } }
-                else -> { val it = args.keys(); while (it.hasNext()) { val k = it.next(); val v = args.opt(k); a.put(k, if (v is String) v.take(300) else v) } }
+                else -> { val it = args.keys(); while (it.hasNext()) { val k = it.next(); val v = args.opt(k); a.put(k, if (v is String) v.take(250) else v) } }
             }
             obj.put("args", a); obj.toString()
         } catch (_: Exception) { answer.take(1500) }
@@ -255,7 +231,7 @@ Démarre par list_files ou termux_status si tu ne sais pas où tu en es.
                 val obj = JSONObject(raw)
                 val toolName = obj.optString("tool", obj.optString("name", "")).trim()
                 if (toolName !in allowed) continue
-                val args = obj.optJSONObject("args") ?: obj.optJSONObject("arguments") ?: obj.optJSONObject("parameters") ?: JSONObject()
+                val args = obj.optJSONObject("args") ?: obj.optJSONObject("arguments") ?: JSONObject()
                 return toolName to args
             } catch (_: Exception) {}
         }
