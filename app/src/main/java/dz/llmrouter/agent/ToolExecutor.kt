@@ -14,11 +14,12 @@ import java.util.zip.ZipOutputStream
 
 class ToolExecutor(
     private val context: Context,
-    private val termux: TermuxBridge
+    private val workspaceManager: LocalWorkspace,
+    private val jsRunner: InternalJsRunner
 ) {
-    val workspace: File = termux.workspace
-    private val snapshotsDir: File = File(workspace, ".snapshots").apply { mkdirs() }
-    private val importsDir: File = File(workspace, "imports").apply { mkdirs() }
+    val workspace: File = workspaceManager.root
+    private val snapshotsDir: File = workspaceManager.snapshotsDir
+    private val importsDir: File = workspaceManager.importsDir
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -30,7 +31,7 @@ class ToolExecutor(
 
     private fun resolve(path: String): File {
         val clean = path.trim()
-            .removePrefix("/sdcard/FazilAgent/")
+            .removePrefix(workspace.absolutePath + "/")
             .removePrefix("FazilAgent/")
             .removePrefix("/")
         if (clean.contains("..")) throw IllegalArgumentException("Chemin interdit: $path")
@@ -40,10 +41,9 @@ class ToolExecutor(
         return target
     }
 
-    fun execute(tool: String, args: JSONObject): String = try {
+    suspend fun execute(tool: String, args: JSONObject): String = try {
         when (tool) {
-            "termux_status" -> termuxStatus()
-            "termux_setup" -> setupEnvironment()
+            "engine_status" -> engineStatus()
             "write_file" -> writeFile(args.optString("path"), args.optString("content"), args.optBoolean("append", false))
             "edit_file" -> editFile(args.optString("path"), args.optString("find"), args.optString("replace"), args.optInt("count", 1))
             "read_file" -> readFile(args.optString("path"), args.optInt("offset", 0), args.optInt("limit", 200))
@@ -55,33 +55,18 @@ class ToolExecutor(
             "snapshot_list" -> snapshotList()
             "export_zip" -> exportZip(args.optString("path", ""))
             "web_fetch" -> webFetch(args.optString("url"))
-            "run_shell" -> runShell(args.optString("command"), args.optInt("timeout", 60))
+            "run_shell" -> runShell(args.optString("command"))
             "run_verify" -> runVerify(args)
-            "kill_server" -> killServer()
+            "kill_server" -> "Aucun serveur externe nécessaire : exécution 100% interne."
             else -> "Outil inconnu: $tool"
         }
     } catch (e: Exception) {
         "ERREUR outil $tool: ${e.message ?: "inconnue"}"
     }
 
-    private fun termuxStatus(): String {
-        val t = if (termux.isTermuxInstalled()) "Termux installé" else "Termux ABSENT"
-        val w = if (termux.canWriteWorkspace()) "stockage OK" else "stockage BLOQUÉ"
-        val versions = if (termux.isTermuxInstalled() && termux.canWriteWorkspace())
-            termux.runCommand("python3 --version; node --version; git --version", 15)
-        else "(non testé)"
-        return "$t · $w\nWorkspace: ${workspace.absolutePath}\n$versions"
-    }
-
-    private fun setupEnvironment(): String {
-        val ws = workspace.absolutePath
-        val cmd = """
-            pkg update -y 2>&1 | tail -2
-            pkg install -y python nodejs-lts git curl jq 2>&1 | tail -3
-            python3 --version 2>&1; node --version 2>&1; git --version 2>&1; curl --version 2>&1 | head -1
-            mkdir -p "$ws"; echo "SETUP_OK"
-        """.trimIndent()
-        return trunc(termux.runCommand(cmd, timeoutSec = 600), 3000)
+    private fun engineStatus(): String {
+        val files = workspaceManager.countFiles()
+        return "Moteur interne prêt ✅\nWorkspace: ${workspace.absolutePath}\nFichiers: $files\nJS/HTML sandbox: WebView interne\nAucune permission Termux requise."
     }
 
     private fun writeFile(path: String, content: String, append: Boolean): String {
@@ -99,11 +84,10 @@ class ToolExecutor(
         if (!f.exists()) return "ERREUR: fichier introuvable: $path"
         val original = f.readText(Charsets.UTF_8)
         if (!original.contains(find)) return "ERREUR: motif introuvable dans $path"
-        val occurrences = Regex(Regex.escape(find)).findAll(original).count()
         val newText = if (count <= 0) original.replace(find, replace)
         else replaceFirstN(original, find, replace, count)
         f.writeText(newText, Charsets.UTF_8)
-        return "Remplacé ${if (count <= 0) occurrences else minOf(count, occurrences)} occurrence(s) dans ${f.relativeTo(workspace).path}"
+        return "Remplacé dans ${f.relativeTo(workspace).path}"
     }
 
     private fun replaceFirstN(text: String, find: String, replace: String, n: Int): String {
@@ -174,7 +158,7 @@ class ToolExecutor(
                 }
             }
         }
-        return if (results.isEmpty()) "Aucun résultat ($filesScanned fichiers scannés)" else "Résultats ($filesScanned fichiers):\n" + results.joinToString("\n")
+        return if (results.isEmpty()) "Aucun résultat ($filesScanned fichiers scannés)" else "Résultats:\n" + results.joinToString("\n")
     }
 
     private fun snapshotCreate(name: String): String {
@@ -220,8 +204,7 @@ class ToolExecutor(
     }
 
     private fun snapshotList(): String {
-        val items = snapshotsDir.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }
-            ?.map { it.name } ?: emptyList()
+        val items = snapshotsDir.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }?.map { it.name } ?: emptyList()
         return if (items.isEmpty()) "Aucun snapshot" else "Snapshots:\n" + items.joinToString("\n")
     }
 
@@ -261,68 +244,92 @@ class ToolExecutor(
         } catch (e: Exception) { "ERREUR web_fetch: ${e.message}" }
     }
 
-    private fun runShell(command: String, timeoutSec: Int): String {
-        if (command.isBlank()) return "ERREUR: commande vide"
-        return trunc(termux.runCommand(command, timeoutSec = timeoutSec.coerceIn(5, 300)), 4000)
+    private fun runShell(command: String): String {
+        val parts = command.trim().split(Regex("\\s+"))
+        if (parts.isEmpty()) return "ERREUR: commande vide"
+        val cmd = parts[0]
+        return when (cmd) {
+            "pwd" -> workspace.absolutePath
+            "ls" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") }
+                listFiles(target ?: "")
+            }
+            "cat" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: cat <fichier>"
+                readFile(target, 0, 400)
+            }
+            "mkdir" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: mkdir <dossier>"
+                resolve(target).mkdirs()
+                "Dossier créé: $target"
+            }
+            "rm" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: rm <fichier>"
+                deleteFile(target)
+            }
+            "echo" -> parts.drop(1).joinToString(" ")
+            "wc" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: wc <fichier>"
+                val f = resolve(target)
+                if (!f.exists()) "ERREUR: introuvable" else "${f.readLines().size} lignes, ${f.length()} octets"
+            }
+            "tree" -> {
+                val sb = StringBuilder()
+                workspace.walkTopDown().maxDepth(4).forEach { f ->
+                    val rel = f.relativeTo(workspace).path
+                    if (!rel.startsWith(".snapshots")) {
+                        val depth = rel.count { it == '/' }
+                        sb.append("  ".repeat(depth))
+                        if (f.isDirectory) sb.appendLine("${f.name}/") else sb.appendLine(f.name)
+                    }
+                }
+                sb.toString().take(4000)
+            }
+            "node", "python", "python3" -> {
+                if (parts.contains("--version") || parts.contains("-v")) "Moteur interne JS/HTML 1.0 (WebView) — pas de binaire externe"
+                else "Utilise run_verify pour tester HTML/JS dans le moteur interne (kind=html, js, html_run)."
+            }
+            else -> "Commande interne non supportée: $cmd. Utilise les outils intégrés (list_files, read_file, write_file, run_verify)."
+        }
     }
 
-    private fun killServer(): String {
-        val cmd = "pkill -f 'http.server' 2>/dev/null || true; pkill -f 'node .*server' 2>/dev/null || true; sleep 0.3; echo 'Serveurs arrêtés'"
-        return termux.runCommand(cmd, timeoutSec = 15)
-    }
-
-    private fun runVerify(args: JSONObject): String {
+    private suspend fun runVerify(args: JSONObject): String {
         val kind = args.optString("kind", "").lowercase()
         val path = args.optString("path", "")
-        val url = args.optString("url", "http://localhost:8080/")
         return when (kind) {
-            "python" -> {
+            "html" -> {
                 val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"
-                val rel = f.relativeTo(workspace).path
-                val cmd = "python3 -m py_compile \"$rel\" 2>&1; echo '---EXEC---'; timeout 20 python3 \"$rel\" 2>&1 | head -60"
-                trunc(termux.runCommand(cmd, 60), 4000)
+                val content = f.readText()
+                if (content.isBlank()) return "HTML_KO: fichier vide"
+                val openScripts = Regex("<script", RegexOption.IGNORE_CASE).findAll(content).count()
+                val closeScripts = Regex("</script>", RegexOption.IGNORE_CASE).findAll(content).count()
+                val openStyles = Regex("<style", RegexOption.IGNORE_CASE).findAll(content).count()
+                val closeStyles = Regex("</style>", RegexOption.IGNORE_CASE).findAll(content).count()
+                val issues = mutableListOf<String>()
+                if (openScripts != closeScripts) issues.add("balises <script> non équilibrées ($openScripts/$closeScripts)")
+                if (openStyles != closeStyles) issues.add("balises <style> non équilibrées ($openStyles/$closeStyles)")
+                if (!content.contains("</html>", true) && content.contains("<html", true)) issues.add("</html> manquant")
+                if (issues.isNotEmpty()) "HTML_KO: ${issues.joinToString("; ")}"
+                else "HTML_OK: ${content.length} octets, balises équilibrées"
             }
             "js" -> {
                 val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"
-                val rel = f.relativeTo(workspace).path
-                trunc(termux.runCommand("node --check \"$rel\" 2>&1 && echo 'JS_OK' || echo 'JS_KO'", 30), 3000)
+                jsRunner.validateJsSyntax(f.readText())
             }
-            "html" -> {
+            "html_run", "run_app" -> {
                 val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"
-                val rel = f.relativeTo(workspace).path
-                val cmd = """
-                    python3 << 'PYEOF'
-from html.parser import HTMLParser
-import sys
-class P(HTMLParser): pass
-try:
-    content = open("$rel", encoding="utf-8").read()
-    if not content.strip():
-        print("HTML_KO: fichier vide"); sys.exit(0)
-    p = P(); p.feed(content)
-    print("HTML_OK: %d octets" % len(content))
-    if "script" in content.lower() and "</script>" not in content.lower(): print("ERREUR: <script> non fermé")
-    if "<style" in content.lower() and "</style>" not in content.lower(): print("ERREUR: <style> non fermé")
-except Exception as e:
-    print("HTML_KO:", e)
-PYEOF
-                """.trimIndent()
-                trunc(termux.runCommand(cmd, 30), 3000)
+                jsRunner.runHtmlRuntimeCheck(f.readText())
             }
             "json" -> {
                 val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"
-                val rel = f.relativeTo(workspace).path
-                trunc(termux.runCommand("jq . \"$rel\" >/dev/null && echo 'JSON_OK' || echo 'JSON_KO'", 15), 1500)
+                try { JSONObject(f.readText()); "JSON_OK" } catch (_: Exception) {
+                    try { org.json.JSONArray(f.readText()); "JSON_OK" } catch (e: Exception) { "JSON_KO: ${e.message}" }
+                }
             }
-            "http" -> trunc(termux.runCommand("curl -sS -m 8 -w '\n[HTTP_%{http_code}]\n' \"$url\" 2>&1 | head -60", 20), 4000)
-            "server_start" -> {
-                val dir = resolve(path); if (!dir.exists()) return "ERREUR: dossier introuvable $path"
-                val rel = dir.relativeTo(workspace).path
-                val port = args.optInt("port", 8080).coerceIn(1024, 65535)
-                val cmd = "cd \"$rel\"; (setsid python3 -m http.server $port > /dev/null 2>&1 < /dev/null &); sleep 1; curl -sS -o /dev/null -w '[HTTP_%{http_code}]' \"http://localhost:$port/\" 2>&1"
-                trunc(termux.runCommand(cmd, 20), 2000)
+            "js_code" -> {
+                jsRunner.validateJsSyntax(args.optString("code", ""))
             }
-            else -> "Type inconnu: $kind"
+            else -> "Type de vérification inconnu: $kind (utilise: html, js, html_run, json, js_code)"
         }
     }
 }
