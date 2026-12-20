@@ -53,6 +53,7 @@ class ProviderRepository(context: Context) {
             .remove("url_$providerId")
             .remove("status_$providerId")
             .remove("tested_$providerId")
+            .remove("synced_$providerId")
             .apply()
     }
 
@@ -91,7 +92,7 @@ class ProviderRepository(context: Context) {
 
     fun listConfiguredProviders(): List<String> {
         val set = listConfiguredKeyedProviders().toMutableSet()
-        DefaultProviders.list.filter { !it.requiresKey }.forEach { set.add(it.id) }
+        DefaultProviders.list.filter { !it.requiresKey && it.baseUrl.isNotBlank() }.forEach { set.add(it.id) }
         return set.toList()
     }
 
@@ -103,6 +104,43 @@ class ProviderRepository(context: Context) {
     fun maskKey(key: String?): String {
         if (key.isNullOrBlank()) return "sans clé"
         return if (key.length <= 4) "....$key" else "....${key.takeLast(4)}"
+    }
+
+    fun saveSyncedModels(providerId: String, models: List<String>) {
+        val arr = JSONArray()
+        models.forEach { arr.put(it) }
+        prefs.edit().putString("synced_$providerId", arr.toString()).apply()
+    }
+
+    fun getSyncedModels(providerId: String): List<String> {
+        val raw = prefs.getString("synced_$providerId", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "")
+                if (s.isNotBlank()) out.add(s)
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getAllSyncedModels(): List<AiModel> {
+        val out = mutableListOf<AiModel>()
+        for (pid in listConfiguredProviders()) {
+            val list = getSyncedModels(pid)
+            list.forEach { apiId ->
+                out.add(DefaultModels.dynamicModel(pid, apiId))
+            }
+        }
+        return out.distinctBy { it.id }
+    }
+
+    fun getLastSyncTime(): String = prefs.getString("last_sync_time", "") ?: ""
+    fun setLastSyncTime(time: String) {
+        prefs.edit().putString("last_sync_time", time).apply()
     }
 
     fun exportConfig(): String {
