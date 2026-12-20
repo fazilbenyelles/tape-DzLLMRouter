@@ -29,7 +29,6 @@ object DefaultProviders {
     ) = Provider(id, name, badge, color, baseUrl, description, freeKeyUrl, requiresKey, priority)
 
     val list = listOf(
-        // --- Fournisseurs principaux avec clé ---
         p("google_ai", "Google AI Studio", "G", 0xFF4285F4, "https://generativelanguage.googleapis.com/v1beta/openai/", "Modèles Gemini gratuits", "https://aistudio.google.com/apikey", true, 1),
         p("groq", "Groq", "G", 0xFFF55036, "https://api.groq.com/openai/v1/", "Inférence ultra-rapide gratuite", "https://console.groq.com/keys", true, 2),
         p("openrouter", "OpenRouter", "O", 0xFF6366F1, "https://openrouter.ai/api/v1/", "Modèles gratuits et routage", "https://openrouter.ai/keys", true, 3),
@@ -52,7 +51,6 @@ object DefaultProviders {
         p("targon", "Targon", "T", 0xFF6366F1, "https://api.targon.ai/v1/", "Modèles ouverts", "https://targon.ai", true, 20),
         p("kluster", "Kluster AI", "K", 0xFF8B5CF6, "https://api.kluster.ai/v1/", "Llama/DeepSeek", "https://platform.kluster.ai", true, 21),
 
-        // --- Fournisseurs des captures FreeLLMAPI ---
         p("firecrawl", "Firecrawl Search", "F", 0xFFEF4444, "", "Recherche web pour le chat, crédits mensuels gratuits", "https://firecrawl.dev", true, 30),
         p("linkup", "Linkup Search", "L", 0xFF22C55E, "", "Recherche web pour le chat, crédits mensuels gratuits", "https://linkup.so", true, 31),
         p("serp", "SerpSearch", "S", 0xFF2563EB, "", "Recherche web pour le chat, crédits mensuels gratuits", "https://serpapi.com", true, 32),
@@ -114,7 +112,6 @@ object DefaultProviders {
         p("volcengine", "Volcengine Ark", "V", 0xFF2563EB, "", "Doubao, 2 M de tokens/jour/modèle ; identité cn requise", "https://volcengine.com", true, 88),
         p("qianfan", "Baidu Qianfan", "B", 0xFF1D4ED8, "", "ERNIE Speed/Lite/Tiny gratuits ; identité cn requise", "https://qianfan.cloud.baidu.com", true, 89),
 
-        // --- Toujours disponible (sans clé) ---
         p("pollinations", "Pollinations", "P", 0xFF10B981, "https://text.pollinations.ai/openai", "Offre gratuite anonyme", "https://pollinations.ai", false, 7),
         p("kilo", "Kilo", "K", 0xFFFACC15, "https://api.kilo.ai/api/openrouter/v1/", "Offre gratuite anonyme", "https://kilo.ai", false, 8),
         p("ovh", "Ovh", "O", 0xFF0050D1, "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/", "Offre gratuite anonyme", "https://endpoints.ai.cloud.ovh.net", false, 9),
@@ -122,7 +119,6 @@ object DefaultProviders {
         p("parallel", "Parallel Search", "P", 0xFF3B82F6, "", "Recherche web, fonctionne sans clé", "", false, 11),
         p("keenable", "Keenable Search", "K", 0xFF8B5CF6, "", "Recherche web, fonctionne sans clé", "", false, 12),
 
-        // --- Personnalisé ---
         p("custom", "Personnalisé (compatible OpenAI)", "⚙", 0xFF475569, "", "llama.cpp, LM Studio, vLLM, n'importe quelle URL", "", false, 99)
     )
 
@@ -131,50 +127,60 @@ object DefaultProviders {
 
 object DefaultModels {
     val list = listOf(
-        // Pollinations (sans clé)
-        AiModel("pollinations_openai", "OpenAI (Pollinations)", "pollinations", "pollinations", "Frontier", listOf("outils"), "openai"),
-        AiModel("pollinations_openai_fast", "OpenAI Fast (Pollinations)", "pollinations", "pollinations", "Large", listOf("outils"), "openai-fast"),
-        AiModel("pollinations_mistral", "Mistral (Pollinations)", "pollinations", "pollinations", "Medium", listOf("outils"), "mistral"),
-        AiModel("pollinations_deepseek", "DeepSeek (Pollinations)", "pollinations", "pollinations", "Large", listOf("outils"), "deepseek"),
-        AiModel("pollinations_qwen", "Qwen Coder (Pollinations)", "pollinations", "pollinations", "Medium", listOf("code"), "qwen-coder"),
-
-        // OVH
+        // --- Captures FreeLLMAPI : OVH ---
         AiModel("ovh_qwen38", "Qwen3.8 27B (OVH)", "ovh", "ovh", "Frontier", listOf("outils"), "Qwen/Qwen3-32B"),
+        AiModel("ovh_qwen36", "Qwen3.6 27B (OVH)", "ovh", "ovh", "Large", listOf("outils"), "Qwen/Qwen3-32B"),
+        AiModel("ovh_qwen35_397", "Qwen3.5 397B (OVH)", "ovh", "ovh", "Large", listOf("outils"), "Qwen/Qwen3-235B-A22B"),
+        AiModel("ovh_qwen35_9", "Qwen3.5 9B (OVH)", "ovh", "ovh", "Medium", listOf("outils"), "Qwen/Qwen3-8B"),
+        AiModel("ovh_gptoss120", "GPT-OSS 120B (OVH)", "ovh", "ovh", "Medium", listOf("outils"), "openai/gpt-oss-120b"),
+        AiModel("ovh_gptoss20", "GPT-OSS 20B (OVH)", "ovh", "ovh", "Medium", listOf("outils"), "openai/gpt-oss-20b"),
         AiModel("ovh_llama33", "Llama 3.3 70B (OVH)", "ovh", "ovh", "Medium", listOf("outils"), "Meta-Llama-3_3-70B-Instruct"),
-        AiModel("ovh_mistral", "Mistral Small 3.2 (OVH)", "ovh", "ovh", "Medium", listOf("outils"), "Mistral-Small-3.2-24B-Instruct-2506"),
+        AiModel("ovh_mistral", "Mistral Small 3.2 24B (OVH)", "ovh", "ovh", "Medium", listOf("outils"), "Mistral-Small-3.2-24B-Instruct-2506"),
+        AiModel("ovh_qwen_vl", "Qwen2.5 VL 72B (OVH)", "ovh", "ovh", "Small", listOf("vision"), "Qwen/Qwen2.5-VL-72B-Instruct"),
+        AiModel("ovh_qwen_guard", "Qwen3Guard Gen 8B (OVH safety)", "ovh", "ovh", "Small", emptyList(), "Qwen/Qwen3Guard-Gen-8B"),
 
-        // Kilo
+        // --- Captures FreeLLMAPI : Kilo ---
         AiModel("kilo_nemotron550", "Nemotron 3 Ultra 550B (Kilo)", "kilo", "kilo", "Large", listOf("outils"), "nvidia/llama-3.1-nemotron-ultra-253b-v1:free"),
         AiModel("kilo_auto", "Kilo Auto Free", "kilo", "kilo", "Medium", listOf("outils"), "kilo-auto/free"),
         AiModel("kilo_free_router", "Free Router (Kilo)", "kilo", "kilo", "Medium", listOf("outils", "vision"), "openrouter/free"),
         AiModel("kilo_nemotron_light", "Nemotron 3.5 Lightning (Kilo)", "kilo", "kilo", "Medium", listOf("outils"), "nvidia/nemotron-4-340b-instruct:free"),
         AiModel("kilo_nemotron_nano", "Nemotron 3 Nano Omni Reasoning (Kilo)", "kilo", "kilo", "Medium", listOf("vision"), "nvidia/nemotron-nano-12b-v2-vl:free"),
 
-        // AI Horde
+        // --- Captures FreeLLMAPI : AI Horde ---
         AiModel("aihorde_gemma4", "Gemma 4 31B Heretic (AI Horde)", "aihorde", "aihorde", "Large", emptyList(), "google/gemma-3-27b-it"),
+        AiModel("aihorde_gemma4_unc", "Gemma 4 E4B Uncensored Aggressive (AI Horde)", "aihorde", "aihorde", "Small", emptyList(), "google/gemma-3-12b-it"),
+        AiModel("aihorde_gemma4_hauhau", "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive", "aihorde", "aihorde", "Small", emptyList(), "google/gemma-3-4b-it"),
         AiModel("aihorde_llama32", "Llama 3.2 3B (AI Horde)", "aihorde", "aihorde", "Small", emptyList(), "meta-llama/Llama-3.2-3B-Instruct"),
 
-        // Google
+        // --- Pollinations (sans clé) ---
+        AiModel("pollinations_openai", "OpenAI (Pollinations)", "pollinations", "pollinations", "Frontier", listOf("outils"), "openai"),
+        AiModel("pollinations_openai_fast", "OpenAI Fast (Pollinations)", "pollinations", "pollinations", "Large", listOf("outils"), "openai-fast"),
+        AiModel("pollinations_mistral", "Mistral (Pollinations)", "pollinations", "pollinations", "Medium", listOf("outils"), "mistral"),
+        AiModel("pollinations_deepseek", "DeepSeek (Pollinations)", "pollinations", "pollinations", "Large", listOf("outils"), "deepseek"),
+        AiModel("pollinations_qwen", "Qwen Coder (Pollinations)", "pollinations", "pollinations", "Medium", listOf("code"), "qwen-coder"),
+        AiModel("pollinations_llama", "Llama (Pollinations)", "pollinations", "pollinations", "Medium", listOf("outils"), "llama"),
+
+        // --- Google ---
         AiModel("google_gemini25_flash", "Gemini 2.5 Flash (Google)", "google_ai", "google", "Frontier", listOf("outils", "vision"), "gemini-2.5-flash"),
         AiModel("google_gemini25_pro", "Gemini 2.5 Pro (Google)", "google_ai", "google", "Frontier", listOf("outils", "vision"), "gemini-2.5-pro"),
         AiModel("google_gemini20_flash", "Gemini 2.0 Flash (Google)", "google_ai", "google", "Medium", listOf("outils", "vision"), "gemini-2.0-flash"),
 
-        // Groq
+        // --- Groq ---
         AiModel("groq_llama33", "Llama 3.3 70B Versatile (Groq)", "groq", "groq", "Large", listOf("outils"), "llama-3.3-70b-versatile"),
         AiModel("groq_llama31_8b", "Llama 3.1 8B Instant (Groq)", "groq", "groq", "Small", listOf("outils"), "llama-3.1-8b-instant"),
         AiModel("groq_qwen32", "Qwen 3 32B (Groq)", "groq", "groq", "Large", listOf("outils"), "qwen/qwen3-32b"),
         AiModel("groq_kimi", "Kimi K2 Instruct (Groq)", "groq", "groq", "Frontier", listOf("outils"), "moonshotai/kimi-k2-instruct"),
 
-        // OpenRouter
+        // --- OpenRouter ---
         AiModel("openrouter_free", "OpenRouter Free Router", "openrouter", "openrouter", "Medium", listOf("outils"), "openrouter/free"),
         AiModel("openrouter_llama33", "Llama 3.3 70B Instruct Free (OpenRouter)", "openrouter", "openrouter", "Medium", listOf("outils"), "meta-llama/llama-3.3-70b-instruct:free"),
         AiModel("openrouter_deepseek", "DeepSeek R1 Free (OpenRouter)", "openrouter", "openrouter", "Frontier", listOf("raisonnement"), "deepseek/deepseek-r1:free"),
 
-        // Cerebras
+        // --- Cerebras ---
         AiModel("cerebras_llama31", "Llama 3.1 8B (Cerebras)", "cerebras", "cerebras", "Small", listOf("outils"), "llama3.1-8b"),
         AiModel("cerebras_qwen3", "Qwen 3 32B (Cerebras)", "cerebras", "cerebras", "Large", listOf("outils"), "qwen-3-32b"),
 
-        // Mistral / DeepSeek / Together / HF
+        // --- Autres ---
         AiModel("mistral_small", "Mistral Small (Mistral)", "mistral", "mistral", "Medium", listOf("outils"), "mistral-small-latest"),
         AiModel("mistral_large", "Mistral Large (Mistral)", "mistral", "mistral", "Frontier", listOf("outils"), "mistral-large-latest"),
         AiModel("deepseek_chat", "DeepSeek Chat (DeepSeek)", "deepseek", "deepseek", "Large", listOf("outils"), "deepseek-chat"),
@@ -182,9 +188,45 @@ object DefaultModels {
         AiModel("together_llama33", "Llama 3.3 70B (Together)", "together", "together", "Large", listOf("outils"), "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
         AiModel("hf_llama33", "Llama 3.3 70B (HuggingFace)", "huggingface", "huggingface", "Large", listOf("outils"), "meta-llama/Llama-3.3-70B-Instruct"),
 
-        // Custom
+        // --- Custom ---
         AiModel("custom_default", "Modèle personnalisé", "custom", "custom", "Medium", listOf("outils"), "gpt-4o-mini")
     )
 
     fun find(id: String): AiModel? = list.firstOrNull { it.id == id }
+
+    fun dynamicModel(providerId: String, apiModelId: String): AiModel {
+        val lower = apiModelId.lowercase()
+        val caps = when {
+            lower.contains("vl") || lower.contains("vision") || lower.contains("omni") -> listOf("vision")
+            lower.contains("reason") || lower.contains("r1") || lower.contains("thinking") || lower.contains("o1") || lower.contains("o3") -> listOf("raisonnement")
+            lower.contains("coder") || lower.contains("code") -> listOf("code")
+            else -> listOf("outils")
+        }
+        val tier = when {
+            lower.contains("pro") || lower.contains("opus") || lower.contains("ultra") || lower.contains("405b") || lower.contains("235b") -> "Frontier"
+            lower.contains("70b") || lower.contains("72b") || lower.contains("120b") || lower.contains("large") -> "Large"
+            lower.contains("8b") || lower.contains("mini") || lower.contains("nano") || lower.contains("small") -> "Small"
+            else -> "Dynamique"
+        }
+        return AiModel(
+            id = "dyn|$providerId|$apiModelId",
+            displayName = apiModelId,
+            providerId = providerId,
+            providerLabel = providerId,
+            tier = tier,
+            capabilities = caps,
+            apiModelId = apiModelId
+        )
+    }
+
+    fun parseDynamicId(id: String): Pair<String, String>? {
+        if (!id.startsWith("dyn|")) return null
+        val rest = id.removePrefix("dyn|")
+        val idx = rest.indexOf('|')
+        if (idx <= 0) return null
+        val providerId = rest.substring(0, idx)
+        val apiModelId = rest.substring(idx + 1)
+        if (providerId.isBlank() || apiModelId.isBlank()) return null
+        return providerId to apiModelId
+    }
 }
