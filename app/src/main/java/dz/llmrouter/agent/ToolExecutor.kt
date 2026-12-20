@@ -64,7 +64,7 @@ class ToolExecutor(
             node --version 2>&1
             git --version 2>&1
             curl --version 2>&1 | head -1
-            mkdir -p "$WORKSPACE_ROOT"
+            mkdir -p /sdcard/FazilAgent
             echo "SETUP_OK"
         """.trimIndent()
         return termux.runCommand(cmd, timeoutSec = 600)
