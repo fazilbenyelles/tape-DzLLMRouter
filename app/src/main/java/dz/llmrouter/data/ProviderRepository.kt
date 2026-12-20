@@ -17,6 +17,19 @@ data class RequestLog(
     val message: String
 )
 
+data class ProviderHealth(
+    val providerId: String,
+    val name: String,
+    val requests: Int,
+    val successes: Int,
+    val failures: Int,
+    val tokens: Long,
+    val avgLatencyMs: Long,
+    val lastError: String,
+    val lastUsedTs: Long,
+    val cooldownRemainingSec: Long
+)
+
 class ProviderRepository(context: Context) {
     private val prefs = EncryptedSharedPreferences.create(
         context,
@@ -27,16 +40,16 @@ class ProviderRepository(context: Context) {
     )
 
     private val logPrefs = context.getSharedPreferences("dz_llm_logs", Context.MODE_PRIVATE)
+    private val statsPrefs = context.getSharedPreferences("dz_llm_stats", Context.MODE_PRIVATE)
+    private val statsLock = Any()
 
+    // ---------- Clés API ----------
     fun saveKey(providerId: String, apiKey: String, label: String, customBaseUrl: String? = null) {
         prefs.edit().apply {
             putString("key_$providerId", apiKey)
             putString("label_$providerId", label)
-            if (!customBaseUrl.isNullOrBlank()) {
-                putString("url_$providerId", customBaseUrl)
-            } else {
-                remove("url_$providerId")
-            }
+            if (!customBaseUrl.isNullOrBlank()) putString("url_$providerId", customBaseUrl)
+            else remove("url_$providerId")
             remove("status_$providerId")
             remove("tested_$providerId")
         }.apply()
@@ -58,7 +71,6 @@ class ProviderRepository(context: Context) {
     }
 
     fun isProviderEnabled(providerId: String): Boolean = prefs.getBoolean("enabled_$providerId", true)
-
     fun setProviderEnabled(providerId: String, enabled: Boolean) {
         prefs.edit().putBoolean("enabled_$providerId", enabled).apply()
     }
@@ -81,9 +93,7 @@ class ProviderRepository(context: Context) {
                 val key = prefs.getString(k, null)
                 if (id == "custom") {
                     if (!key.isNullOrBlank() || !getCustomBaseUrl("custom").isNullOrBlank()) ids.add("custom")
-                } else if (!key.isNullOrBlank()) {
-                    ids.add(id)
-                }
+                } else if (!key.isNullOrBlank()) ids.add(id)
             }
         }
         if (!getCustomBaseUrl("custom").isNullOrBlank()) ids.add("custom")
@@ -106,6 +116,7 @@ class ProviderRepository(context: Context) {
         return if (key.length <= 4) "....$key" else "....${key.takeLast(4)}"
     }
 
+    // ---------- Modèles synchronisés ----------
     fun saveSyncedModels(providerId: String, models: List<String>) {
         val arr = JSONArray()
         models.forEach { arr.put(it) }
@@ -130,8 +141,7 @@ class ProviderRepository(context: Context) {
     fun getAllSyncedModels(): List<AiModel> {
         val out = mutableListOf<AiModel>()
         for (pid in listConfiguredProviders()) {
-            val list = getSyncedModels(pid)
-            list.forEach { apiId ->
+            getSyncedModels(pid).forEach { apiId ->
                 out.add(DefaultModels.dynamicModel(pid, apiId))
             }
         }
@@ -143,6 +153,7 @@ class ProviderRepository(context: Context) {
         prefs.edit().putString("last_sync_time", time).apply()
     }
 
+    // ---------- Export / Import ----------
     fun exportConfig(): String {
         val providers = JSONObject()
         for (k in prefs.all.keys) {
@@ -185,6 +196,7 @@ class ProviderRepository(context: Context) {
         }
     }
 
+    // ---------- Logs ----------
     fun addLog(entry: RequestLog) {
         val arr = try {
             JSONArray(logPrefs.getString("logs", "[]") ?: "[]")
@@ -233,5 +245,118 @@ class ProviderRepository(context: Context) {
 
     fun clearLogs() {
         logPrefs.edit().putString("logs", "[]").apply()
+    }
+
+    // ---------- Stats & cooldowns fournisseurs ----------
+    private fun loadStats(): JSONObject =
+        try { JSONObject(statsPrefs.getString("stats", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+
+    private fun saveStats(o: JSONObject) {
+        statsPrefs.edit().putString("stats", o.toString()).apply()
+    }
+
+    private fun loadCooldowns(): JSONObject =
+        try { JSONObject(statsPrefs.getString("cooldowns", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+
+    private fun saveCooldowns(o: JSONObject) {
+        statsPrefs.edit().putString("cooldowns", o.toString()).apply()
+    }
+
+    fun recordProviderSuccess(providerId: String, apiModelId: String, latencyMs: Long, tokens: Int) {
+        synchronized(statsLock) {
+            val stats = loadStats()
+            val o = stats.optJSONObject(providerId) ?: JSONObject()
+            o.put("req", o.optInt("req") + 1)
+            o.put("ok", o.optInt("ok") + 1)
+            o.put("tok", o.optLong("tok") + tokens)
+            o.put("lat", o.optLong("lat") + latencyMs)
+            o.put("lastTs", System.currentTimeMillis())
+            o.put("lastErr", "")
+            stats.put(providerId, o)
+            saveStats(stats)
+
+            val cds = loadCooldowns()
+            cds.remove("$providerId|$apiModelId")
+            cds.remove(providerId)
+            saveCooldowns(cds)
+        }
+    }
+
+    fun recordProviderFailure(providerId: String, apiModelId: String, errorCode: Int, message: String) {
+        synchronized(statsLock) {
+            val stats = loadStats()
+            val o = stats.optJSONObject(providerId) ?: JSONObject()
+            o.put("req", o.optInt("req") + 1)
+            o.put("ko", o.optInt("ko") + 1)
+            o.put("lastErr", message.take(200))
+            o.put("lastTs", System.currentTimeMillis())
+            stats.put(providerId, o)
+            saveStats(stats)
+
+            val dur = when {
+                errorCode == 429 -> 120_000L
+                errorCode == 402 -> 3_600_000L
+                errorCode == 401 || errorCode == 403 -> 1_800_000L
+                errorCode in 500..599 -> 60_000L
+                errorCode == 404 -> 120_000L
+                else -> 30_000L
+            }
+            val until = System.currentTimeMillis() + dur
+            val cds = loadCooldowns()
+            cds.put("$providerId|$apiModelId", until)
+            val prev = cds.optLong(providerId, 0L)
+            cds.put(providerId, maxOf(prev, until))
+            saveCooldowns(cds)
+        }
+    }
+
+    fun cooldownRemainingSec(providerId: String, apiModelId: String? = null): Long {
+        val now = System.currentTimeMillis()
+        val cds = loadCooldowns()
+        var until = cds.optLong(providerId, 0L)
+        if (apiModelId != null) {
+            val m = cds.optLong("$providerId|$apiModelId", 0L)
+            if (m > until) until = m
+        }
+        return if (until > now) (until - now + 999) / 1000 else 0
+    }
+
+    fun isInCooldown(providerId: String, apiModelId: String): Boolean =
+        cooldownRemainingSec(providerId, apiModelId) > 0
+
+    fun clearCooldowns() {
+        statsPrefs.edit().remove("cooldowns").apply()
+    }
+
+    fun resetStats() {
+        statsPrefs.edit().remove("stats").remove("cooldowns").apply()
+    }
+
+    fun getProviderHealthList(): List<ProviderHealth> {
+        val stats = loadStats()
+        return DefaultProviders.list.map { p ->
+            val o = stats.optJSONObject(p.id)
+            val req = o?.optInt("req") ?: 0
+            val ok = o?.optInt("ok") ?: 0
+            val ko = o?.optInt("ko") ?: 0
+            val tok = o?.optLong("tok") ?: 0
+            val latSum = o?.optLong("lat") ?: 0
+            ProviderHealth(
+                providerId = p.id,
+                name = p.name,
+                requests = req,
+                successes = ok,
+                failures = ko,
+                tokens = tok,
+                avgLatencyMs = if (req > 0) latSum / req else 0,
+                lastError = o?.optString("lastErr", "") ?: "",
+                lastUsedTs = o?.optLong("lastTs", 0) ?: 0,
+                cooldownRemainingSec = cooldownRemainingSec(p.id)
+            )
+        }.sortedWith(
+            compareByDescending<ProviderHealth> { it.requests }
+                .thenByDescending { it.cooldownRemainingSec }
+                .thenBy { it.name }
+        )
     }
 }
