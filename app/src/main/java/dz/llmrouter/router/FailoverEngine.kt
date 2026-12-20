@@ -6,6 +6,7 @@ import dz.llmrouter.data.DefaultProviders
 import dz.llmrouter.data.ProviderRepository
 import dz.llmrouter.data.RequestLog
 import dz.llmrouter.net.OpenAiClient
+import java.io.IOException
 
 data class FailoverResult(
     val providerId: String,
@@ -31,7 +32,7 @@ class FailoverEngine(
         if (candidates.isEmpty()) {
             return FailoverResult(
                 "none", "Aucun", "none", "Aucun",
-                "", 0, "Aucun fournisseur configuré. Ajoutez une clé dans « Ajouter une clé de fournisseur »."
+                "", 0, "Aucun fournisseur configuré."
             )
         }
 
@@ -39,21 +40,17 @@ class FailoverEngine(
         for (model in candidates) {
             val provider = DefaultProviders.find(model.providerId) ?: continue
             val customUrl = repo.getCustomBaseUrl(provider.id)
-            val baseUrl = if (!customUrl.isNullOrBlank()) customUrl else provider.baseUrl
+            val baseUrl = customUrl?.takeIf { it.isNotBlank() } ?: provider.baseUrl
             if (baseUrl.isBlank()) continue
 
             var key = repo.getKey(provider.id)
-            if (provider.requiresKey && key.isNullOrBlank() && provider.id != "custom") {
-                continue
-            }
-            if (provider.id == "aihorde" && key.isNullOrBlank()) {
-                key = "0000000000"
-            }
+            if (provider.requiresKey && key.isNullOrBlank()) continue
+            if (provider.id == "aihorde" && key.isNullOrBlank()) key = "0000000000"
 
             val start = System.currentTimeMillis()
             val res = client.chatCompletion(
                 baseUrl = baseUrl,
-                apiKey = key,
+                apiKey = if (provider.id == "pollinations") null else key,
                 model = model.apiModelId,
                 messages = messages,
                 maxTokens = maxTokens
@@ -113,38 +110,45 @@ class FailoverEngine(
         )
     }
 
+    fun testProvider(providerId: String): Result<String> {
+        val p = DefaultProviders.find(providerId) ?: return Result.failure(IOException("Fournisseur inconnu"))
+        val baseUrl = repo.getCustomBaseUrl(providerId)?.takeIf { it.isNotBlank() } ?: p.baseUrl
+        val key = if (p.id == "aihorde") (repo.getKey(providerId) ?: "0000000000") else repo.getKey(providerId)
+        return client.testConnection(baseUrl, if (p.id == "pollinations") null else key)
+    }
+
     private fun buildCandidateList(selectedId: String): List<AiModel> {
+        val activeIds = mutableSetOf<String>()
+        for (p in DefaultProviders.list) {
+            if (!p.requiresKey) {
+                activeIds.add(p.id)
+            } else if (!repo.getKey(p.id).isNullOrBlank() && repo.isProviderEnabled(p.id)) {
+                activeIds.add(p.id)
+            }
+        }
+        if (!repo.getCustomBaseUrl("custom").isNullOrBlank() && repo.isProviderEnabled("custom")) {
+            activeIds.add("custom")
+        }
+
         val result = mutableListOf<AiModel>()
-        val configuredIds = repo.listConfiguredProviders().toSet()
 
         if (selectedId != "auto") {
             DefaultModels.find(selectedId)?.let { selected ->
-                result.add(selected)
-                DefaultModels.list
-                    .filter { it.providerId == selected.providerId && it.id != selected.id }
-                    .forEach { result.add(it) }
+                if (selected.providerId in activeIds) {
+                    result.add(selected)
+                }
             }
         }
 
-        val configuredModels = DefaultModels.list
-            .filter { it.providerId in configuredIds }
+        val activeModels = DefaultModels.list
+            .filter { it.providerId in activeIds }
             .sortedWith(
                 compareBy<AiModel>(
                     { DefaultProviders.find(it.providerId)?.priority ?: 99 },
                     { tierRank(it.tier) }
                 )
             )
-        result.addAll(configuredModels)
-
-        val keylessModels = DefaultModels.list.filter { m ->
-            val p = DefaultProviders.find(m.providerId)
-            p != null && !p.requiresKey
-        }
-        result.addAll(keylessModels)
-
-        if (result.isEmpty() && selectedId == "auto") {
-            result.addAll(DefaultModels.list.take(8))
-        }
+        result.addAll(activeModels)
 
         return result.distinctBy { it.id }
     }
