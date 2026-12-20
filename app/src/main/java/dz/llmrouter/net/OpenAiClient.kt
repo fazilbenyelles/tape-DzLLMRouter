@@ -74,4 +74,4 @@ class OpenAiClient {
     }
 }
 
-private typealias JSONArray = org.json.JSONArray
+import org.json.JSONArray
