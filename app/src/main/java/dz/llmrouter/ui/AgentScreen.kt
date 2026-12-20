@@ -122,7 +122,6 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                     val prefix = if (goal.isBlank()) "" else "\nObjectif: $goal"
                     goal = "Utilise les fichiers importés dans imports/: ${names.joinToString(", ")}.$prefix"
                     Toast.makeText(context, "${names.size} fichier(s) importé(s)", Toast.LENGTH_SHORT).show()
-                    refreshStatus()
                 }
             }
         }
