@@ -32,9 +32,13 @@ class ProviderRepository(context: Context) {
         prefs.edit().apply {
             putString("key_$providerId", apiKey)
             putString("label_$providerId", label)
-            if (customBaseUrl != null) {
+            if (!customBaseUrl.isNullOrBlank()) {
                 putString("url_$providerId", customBaseUrl)
+            } else {
+                remove("url_$providerId")
             }
+            remove("status_$providerId")
+            remove("tested_$providerId")
         }.apply()
     }
 
@@ -47,23 +51,100 @@ class ProviderRepository(context: Context) {
             .remove("key_$providerId")
             .remove("label_$providerId")
             .remove("url_$providerId")
+            .remove("status_$providerId")
+            .remove("tested_$providerId")
             .apply()
     }
 
-    fun listConfiguredProviders(): List<String> {
-        return prefs.all.keys
-            .filter { it.startsWith("key_") || it.startsWith("url_") }
-            .map { it.substringAfter("_") }
-            .filter { id ->
-                val p = DefaultProviders.find(id)
-                !getKey(id).isNullOrBlank() || (p != null && !p.requiresKey) || !getCustomBaseUrl(id).isNullOrBlank()
+    fun isProviderEnabled(providerId: String): Boolean = prefs.getBoolean("enabled_$providerId", true)
+
+    fun setProviderEnabled(providerId: String, enabled: Boolean) {
+        prefs.edit().putBoolean("enabled_$providerId", enabled).apply()
+    }
+
+    fun getTestStatus(providerId: String): String = prefs.getString("status_$providerId", "") ?: ""
+    fun getTestedAt(providerId: String): String = prefs.getString("tested_$providerId", "") ?: ""
+
+    fun setTestResult(providerId: String, ok: Boolean, time: String) {
+        prefs.edit()
+            .putString("status_$providerId", if (ok) "SAINE" else "ERREUR")
+            .putString("tested_$providerId", time)
+            .apply()
+    }
+
+    fun listConfiguredKeyedProviders(): List<String> {
+        val ids = mutableSetOf<String>()
+        for (k in prefs.all.keys) {
+            if (k.startsWith("key_")) {
+                val id = k.removePrefix("key_")
+                val key = prefs.getString(k, null)
+                if (id == "custom") {
+                    if (!key.isNullOrBlank() || !getCustomBaseUrl("custom").isNullOrBlank()) ids.add("custom")
+                } else if (!key.isNullOrBlank()) {
+                    ids.add(id)
+                }
             }
-            .distinct()
+        }
+        if (!getCustomBaseUrl("custom").isNullOrBlank()) ids.add("custom")
+        return ids.toList()
+    }
+
+    fun listConfiguredProviders(): List<String> {
+        val set = listConfiguredKeyedProviders().toMutableSet()
+        DefaultProviders.list.filter { !it.requiresKey }.forEach { set.add(it.id) }
+        return set.toList()
     }
 
     fun getSelectedModelId(): String = prefs.getString("selected_model", "auto") ?: "auto"
     fun setSelectedModelId(modelId: String) {
         prefs.edit().putString("selected_model", modelId).apply()
+    }
+
+    fun maskKey(key: String?): String {
+        if (key.isNullOrBlank()) return "sans clé"
+        return if (key.length <= 4) "....$key" else "....${key.takeLast(4)}"
+    }
+
+    fun exportConfig(): String {
+        val providers = JSONObject()
+        for (k in prefs.all.keys) {
+            if (k.startsWith("key_")) {
+                val id = k.removePrefix("key_")
+                providers.put(id, JSONObject().apply {
+                    put("key", prefs.getString(k, "") ?: "")
+                    put("label", prefs.getString("label_$id", "") ?: "")
+                    put("url", prefs.getString("url_$id", "") ?: "")
+                    put("enabled", prefs.getBoolean("enabled_$id", true))
+                })
+            }
+        }
+        val root = JSONObject().apply {
+            put("app", "FazilBnLLMAPI")
+            put("providers", providers)
+        }
+        return root.toString(2)
+    }
+
+    fun importConfig(jsonStr: String): Boolean {
+        return try {
+            val root = JSONObject(jsonStr)
+            val providers = root.optJSONObject("providers") ?: return false
+            val keys = providers.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val o = providers.getJSONObject(id)
+                saveKey(
+                    providerId = id,
+                    apiKey = o.optString("key", ""),
+                    label = o.optString("label", "Clé $id"),
+                    customBaseUrl = o.optString("url", "").ifBlank { null }
+                )
+                setProviderEnabled(id, o.optBoolean("enabled", true))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun addLog(entry: RequestLog) {
