@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        requestStoragePermissions()
+        requestPermissions()
 
         val repo = ProviderRepository(applicationContext)
         val engine = FailoverEngine(repo)
@@ -81,8 +81,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestStoragePermissions() {
+    private fun requestPermissions() {
         val toRequest = mutableListOf<String>()
+
+        // Permission Termux RUN_COMMAND
+        val termuxPerm = "com.termux.permission.RUN_COMMAND"
+        if (ContextCompat.checkSelfPermission(this, termuxPerm) != PackageManager.PERMISSION_GRANTED) {
+            toRequest.add(termuxPerm)
+        }
+
+        // Stockage Android < 13
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 != PackageManager.PERMISSION_GRANTED
@@ -95,13 +103,9 @@ class MainActivity : ComponentActivity() {
                 toRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
         }
+
         if (toRequest.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, toRequest.toTypedArray(), 1001)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                // L'utilisateur doit activer manuellement via les paramètres (bouton dans l'onglet Agent)
-            }
         }
     }
 
