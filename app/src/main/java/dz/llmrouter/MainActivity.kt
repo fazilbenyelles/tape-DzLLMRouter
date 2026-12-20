@@ -8,7 +8,7 @@ import androidx.compose.material3.Surface
 import dz.llmrouter.data.ProviderRepository
 import dz.llmrouter.router.FailoverEngine
 import dz.llmrouter.router.LocalApiServer
-import dz.llmrouter.ui.ChatScreen
+import dz.llmrouter.ui.DzApp
 
 class MainActivity : ComponentActivity() {
     private var server: LocalApiServer? = null
@@ -18,13 +18,16 @@ class MainActivity : ComponentActivity() {
         val repo = ProviderRepository(applicationContext)
         val engine = FailoverEngine(repo)
         val srv = LocalApiServer(3001, engine)
-        try { srv.start() } catch (_: Exception) {}
+        try {
+            srv.start()
+        } catch (_: Exception) {
+        }
         server = srv
 
         setContent {
             MaterialTheme {
                 Surface {
-                    ChatScreen(repo = repo, engine = engine)
+                    DzApp(repo = repo, engine = engine)
                 }
             }
         }
