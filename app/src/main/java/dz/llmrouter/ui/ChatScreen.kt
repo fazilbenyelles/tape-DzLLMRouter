@@ -947,4 +947,459 @@ private fun ProvidersListScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.White)
-            .padding(horizontal
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Ajouter une clé de fournisseur",
+                fontWeight = FontWeight.Bold,
+                fontSize = 22.sp,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, contentDescription = "Fermer")
+            }
+        }
+
+        Text(
+            "Free models and limits depend on the provider.",
+            fontSize = 13.sp,
+            color = Color(0xFF6B7280)
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFFF9FAFB),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Shield, contentDescription = null, tint = Color(0xFF111827), modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Les clés ne quittent jamais cet appareil. Elles vivent dans le trousseau sécurisé et ne sont envoyées qu'au fournisseur lui-même.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF111827)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Rechercher un fournisseur...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(Modifier.weight(1f)) {
+            items(filtered) { p ->
+                val configured = repo.listConfiguredKeyedProviders().contains(p.id)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectProvider(p) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(p.color)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = p.badge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = p.name,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (configured) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("✓", color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Text(
+                            text = p.description,
+                            fontSize = 13.sp,
+                            color = Color(0xFF6B7280),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF9CA3AF))
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderKeyFormScreen(
+    provider: Provider,
+    repo: ProviderRepository,
+    onSaved: () -> Unit,
+    onBack: () -> Unit
+) {
+    val uriHandler = LocalUriHandler.current
+    var apiKey by remember { mutableStateOf(repo.getKey(provider.id) ?: "") }
+    var label by remember { mutableStateOf(repo.getLabel(provider.id) ?: "Clé ${provider.name}") }
+    var customUrl by remember {
+        mutableStateOf(repo.getCustomBaseUrl(provider.id) ?: provider.baseUrl)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .clickable { onBack() }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                Spacer(Modifier.width(4.dp))
+                Text("Retour", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.Close, contentDescription = "Fermer")
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(provider.color)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(provider.badge, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(provider.name, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (provider.freeKeyUrl.isNotBlank()) {
+            val linkText = AnnotatedString(
+                text = "Obtenir une clé gratuite : ${provider.freeKeyUrl}",
+                spanStyle = SpanStyle(
+                    color = Color(0xFF2563EB),
+                    textDecoration = TextDecoration.Underline
+                )
+            )
+            Text(
+                text = linkText,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                modifier = Modifier.clickable { uriHandler.openUri(provider.freeKeyUrl) }
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { uriHandler.openUri(provider.freeKeyUrl) },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Ouvrir dans le navigateur")
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        if (!provider.requiresKey) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFECFDF5),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Ce fournisseur propose une offre gratuite anonyme : aucune clé n'est obligatoire.",
+                    fontSize = 13.sp,
+                    color = Color(0xFF065F46),
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Text("URL de base (compatible OpenAI)", fontSize = 13.sp, color = Color(0xFF4B5563))
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = customUrl,
+            onValueChange = { customUrl = it },
+            placeholder = { Text("https://...") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(if (provider.requiresKey) "Clé API" else "Clé API (facultative)", fontSize = 13.sp, color = Color(0xFF4B5563))
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            placeholder = { Text(if (provider.id == "google_ai") "AIza..." else "Collez votre clé API...") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Text("Libellé (facultatif)", fontSize = 13.sp, color = Color(0xFF4B5563))
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = label,
+            onValueChange = { label = it },
+            placeholder = { Text("Clé ${provider.name}") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        val canSave = !provider.requiresKey || apiKey.isNotBlank() || customUrl.isNotBlank()
+        Button(
+            onClick = {
+                repo.saveKey(
+                    providerId = provider.id,
+                    apiKey = apiKey.trim(),
+                    label = label.trim().ifBlank { "${provider.name} key" },
+                    customBaseUrl = customUrl.trim().takeIf { it.isNotBlank() }
+                )
+                onSaved()
+            },
+            enabled = canSave,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF1F2937),
+                contentColor = Color.White
+            )
+        ) {
+            Text("Valider et enregistrer", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        }
+
+        if (repo.getKey(provider.id) != null || repo.getCustomBaseUrl(provider.id) != null) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    repo.removeKey(provider.id)
+                    onSaved()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Supprimer la clé", color = Color(0xFFDC2626))
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFFF9FAFB),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Shield, contentDescription = null, tint = Color(0xFF111827))
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = if (provider.id == "google_ai") {
+                        "Cette clé ne quitte jamais votre appareil. Elle est stockée dans le trousseau sécurisé et envoyée uniquement à Google AI Studio."
+                    } else {
+                        "Cette clé ne quitte jamais votre appareil. Elle est stockée dans le trousseau sécurisé et envoyée uniquement à ${provider.name}."
+                    },
+                    fontSize = 13.sp,
+                    color = Color(0xFF111827)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerAndLogsScreen(
+    repo: ProviderRepository,
+    refreshTick: Int,
+    configuredCount: Int,
+    onClearLogs: () -> Unit,
+    onBack: () -> Unit
+) {
+    val logs = remember(refreshTick) { repo.getLogs() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+            }
+            Text(
+                "Serveur API & Catalogue",
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF18181B),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(Modifier.fillMaxWidth()) {
+                    StatBox("1,830", "MODELS", Modifier.weight(1f))
+                    StatBox("112", "PROVIDERS", Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    StatBox("10.1B", "FREE TOKENS PER MONTH", Modifier.weight(1f))
+                    StatBox("today", "LIVE FEED UPDATED", Modifier.weight(1f), highlight = true)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFFF9FAFB),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Frontier models. \$0.", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Serveur local actif : http://127.0.0.1:3001/v1\nClés configurées : $configuredCount\nCompatible Hefesto, LM Studio, vLLM, CodeAssist.",
+                    fontSize = 13.sp,
+                    color = Color(0xFF4B5563)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Journal des requêtes (${logs.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = onClearLogs) { Text("Effacer") }
+        }
+
+        LazyColumn(Modifier.weight(1f)) {
+            if (logs.isEmpty()) {
+                item {
+                    Text("Aucune requête pour le moment.", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(vertical = 12.dp))
+                }
+            }
+            items(logs) { log ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (log.success) Color(0xFF10B981) else Color(0xFFEF4444))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${log.providerName} · ${log.modelName}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (log.success) "OK · ${log.latencyMs} ms" else "Échec (${log.latencyMs} ms) : ${log.message}",
+                            fontSize = 12.sp,
+                            color = if (log.success) Color(0xFF6B7280) else Color(0xFFDC2626),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatBox(value: String, label: String, modifier: Modifier = Modifier, highlight: Boolean = false) {
+    Column(modifier = modifier) {
+        Text(
+            text = value,
+            color = if (highlight) Color(0xFF34D399) else Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 28.sp
+        )
+        Text(
+            text = label,
+            color = Color(0xFF9CA3AF),
+            fontSize = 11.sp
+        )
+    }
+}
