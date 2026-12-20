@@ -31,6 +31,7 @@ import dz.llmrouter.agent.AgentSession
 import dz.llmrouter.agent.TermuxBridge
 import dz.llmrouter.agent.ToolExecutor
 import dz.llmrouter.data.AiModel
+import dz.llmrouter.data.DefaultModels
 import dz.llmrouter.data.ProviderHealth
 import dz.llmrouter.data.ProviderRepository
 import dz.llmrouter.router.FailoverEngine
