@@ -1,7 +1,7 @@
 package dz.llmrouter.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,18 +13,35 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dz.llmrouter.data.*
+import dz.llmrouter.data.DefaultModels
+import dz.llmrouter.data.DefaultProviders
+import dz.llmrouter.data.Provider
+import dz.llmrouter.data.ProviderRepository
 import dz.llmrouter.router.FailoverEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -191,7 +208,6 @@ private fun MainChatView(
             .fillMaxSize()
             .background(Color.White)
     ) {
-        // Top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -240,11 +256,11 @@ private fun MainChatView(
                     MenuRow("Discussion", "Chat avec routage automatique") {
                         onMenuExpandedChange(false)
                     }
-                    MenuRow("Clés de fournisseur ($configuredCount)", "Google AI Studio, Groq, OVH, Kilo, 65+") {
+                    MenuRow("Clés de fournisseur ($configuredCount)", "Google AI Studio, Groq, OVH, Kilo, etc.") {
                         onMenuExpandedChange(false)
                         onOpenProviders()
                     }
-                    MenuRow("Choisir un modèle", "75+ modèles gratuits et bascule") {
+                    MenuRow("Choisir un modèle", "Modèles gratuits et bascule") {
                         onMenuExpandedChange(false)
                         onOpenModels()
                     }
@@ -258,7 +274,6 @@ private fun MainChatView(
         }
 
         if (messages.isEmpty()) {
-            // Home empty state matching screenshots
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -269,7 +284,6 @@ private fun MainChatView(
             ) {
                 Spacer(Modifier.height(18.dp))
 
-                // 5 provider badges
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -327,7 +341,6 @@ private fun MainChatView(
 
                 Spacer(Modifier.height(24.dp))
 
-                // Suggestions
                 SuggestionRow(Icons.Default.Edit, "Écrire un e-mail") {
                     input = "Écris un e-mail professionnel pour "
                 }
@@ -343,7 +356,6 @@ private fun MainChatView(
 
                 Spacer(Modifier.height(20.dp))
 
-                // Bottom feature card (adapted from Premium card)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFFF3F4F6),
@@ -376,7 +388,6 @@ private fun MainChatView(
                 Spacer(Modifier.height(16.dp))
             }
         } else {
-            // Active chat list
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -426,7 +437,6 @@ private fun MainChatView(
             }
         }
 
-        // Bottom message bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -491,7 +501,7 @@ private fun ProviderLogoBox(letter: String, color: Long) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE5E7EB)),
+        border = BorderStroke(1.dp, Color(0xFFE5E7EB)),
         modifier = Modifier.size(50.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -506,7 +516,7 @@ private fun ProviderLogoBox(letter: String, color: Long) {
 }
 
 @Composable
-private fun SuggestionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
+private fun SuggestionRow(icon: ImageVector, title: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -821,7 +831,6 @@ private fun ProviderKeyFormScreen(
     var apiKey by remember { mutableStateOf(repo.getKey(provider.id) ?: "") }
     var label by remember { mutableStateOf(repo.getLabel(provider.id) ?: "Clé ${provider.name}") }
     var customUrl by remember { mutableStateOf(repo.getCustomBaseUrl(provider.id) ?: "") }
-    var savedFeedback by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -924,7 +933,6 @@ private fun ProviderKeyFormScreen(
                     label = label.trim().ifBlank { "Clé ${provider.name}" },
                     customBaseUrl = if (provider.id == "custom") customUrl.trim() else null
                 )
-                savedFeedback = true
                 onSaved()
             },
             enabled = canSave,
@@ -1016,7 +1024,6 @@ private fun ServerAndLogsScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // Stats card matching screenshot
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = Color(0xFF18181B),
