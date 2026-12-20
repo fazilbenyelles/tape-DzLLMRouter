@@ -18,7 +18,9 @@ data class FailoverResult(
     val modelName: String,
     val answer: String,
     val latencyMs: Long = 0,
-    val error: String? = null
+    val error: String? = null,
+    val attempts: List<String> = emptyList(),
+    val tokensEstimated: Int = 0
 )
 
 data class SyncReport(
@@ -37,21 +39,40 @@ class FailoverEngine(
         maxTokens: Int = 1024
     ): FailoverResult {
         val selectedId = requestedModelId ?: repo.getSelectedModelId()
-        val candidates = buildCandidateList(selectedId)
-        if (candidates.isEmpty()) {
+        val explicit = selectedId != "auto"
+        val candidatesAll = buildCandidateList(selectedId)
+
+        if (candidatesAll.isEmpty()) {
             return FailoverResult(
                 "none", "Aucun", "none", "Aucun",
                 "", 0, "Aucun modèle disponible pour ce choix."
             )
         }
 
-        var lastError = "Échec du fournisseur"
-        for (model in candidates) {
+        val available = candidatesAll.filter { !repo.isInCooldown(it.providerId, it.apiModelId) }
+
+        val toTry: List<AiModel> = when {
+            explicit -> candidatesAll.take(1)
+            available.isNotEmpty() -> available.take(5)
+            else -> {
+                val soonest = candidatesAll.minOf { repo.cooldownRemainingSec(it.providerId, it.apiModelId) }
+                return FailoverResult(
+                    "none", "Cooldown", "none", "Aucun", "", 0,
+                    "Tous les modèles gratuits sont en cooldown (limite atteinte). Réessayez dans ${soonest}s ou ajoutez une autre clé."
+                )
+            }
+        }
+
+        val attempts = mutableListOf<String>()
+        var lastError = "Échec de tous les fournisseurs"
+
+        for (model in toTry) {
             val provider = DefaultProviders.find(model.providerId) ?: continue
             val customUrl = repo.getCustomBaseUrl(provider.id)
             val baseUrl = customUrl?.takeIf { it.isNotBlank() } ?: provider.baseUrl
             if (baseUrl.isBlank()) {
                 lastError = "${provider.name} : URL de base manquante"
+                attempts.add(lastError)
                 continue
             }
 
@@ -60,9 +81,7 @@ class FailoverEngine(
                 lastError = "${provider.name} : clé API manquante"
                 continue
             }
-            if (provider.id == "aihorde" && key.isNullOrBlank()) {
-                key = "0000000000"
-            }
+            if (provider.id == "aihorde" && key.isNullOrBlank()) key = "0000000000"
 
             val start = System.currentTimeMillis()
             val res = client.chatCompletion(
@@ -75,6 +94,9 @@ class FailoverEngine(
             val latency = System.currentTimeMillis() - start
 
             res.onSuccess { answer ->
+                val promptChars = messages.sumOf { it.first.length + it.second.length }
+                val tokens = promptChars / 4 + answer.length / 4
+                repo.recordProviderSuccess(provider.id, model.apiModelId, latency, tokens)
                 repo.addLog(
                     RequestLog(
                         timestamp = System.currentTimeMillis(),
@@ -84,7 +106,7 @@ class FailoverEngine(
                         modelName = model.displayName,
                         success = true,
                         latencyMs = latency,
-                        message = "OK"
+                        message = "OK (~$tokens tok)"
                     )
                 )
                 return FailoverResult(
@@ -94,13 +116,19 @@ class FailoverEngine(
                     modelName = model.displayName,
                     answer = answer,
                     latencyMs = latency,
-                    error = null
+                    error = null,
+                    attempts = attempts.toList(),
+                    tokensEstimated = tokens
                 )
             }
 
             res.onFailure { err ->
                 val msg = err.message ?: "Erreur inconnue"
-                lastError = "${provider.name} (${model.displayName}) : $msg"
+                val code = parseHttpCode(msg)
+                repo.recordProviderFailure(provider.id, model.apiModelId, code, msg)
+                val line = "${provider.name} · ${model.displayName} : ${msg.take(90)}"
+                attempts.add(line)
+                lastError = line
                 repo.addLog(
                     RequestLog(
                         timestamp = System.currentTimeMillis(),
@@ -123,8 +151,21 @@ class FailoverEngine(
             modelName = selectedId,
             answer = "",
             latencyMs = 0,
-            error = lastError
+            error = lastError,
+            attempts = attempts.toList()
         )
+    }
+
+    private fun parseHttpCode(msg: String): Int {
+        val m = Regex("HTTP\\s*(\\d{3})").find(msg)
+        if (m != null) return m.groupValues[1].toIntOrNull() ?: -1
+        val lower = msg.lowercase()
+        return when {
+            lower.contains("timeout") || lower.contains("timed out") ||
+                lower.contains("failed to connect") || lower.contains("unreachable") -> 0
+            lower.contains("réponse vide") -> 204
+            else -> -1
+        }
     }
 
     fun syncAllModels(): SyncReport {
@@ -183,7 +224,14 @@ class FailoverEngine(
         val p = DefaultProviders.find(providerId) ?: return Result.failure(IOException("Fournisseur inconnu"))
         val baseUrl = repo.getCustomBaseUrl(providerId)?.takeIf { it.isNotBlank() } ?: p.baseUrl
         val key = repo.getKey(providerId)
-        return client.testConnection(baseUrl, if (p.id == "pollinations") null else key)
+        val res = client.testConnection(baseUrl, if (p.id == "pollinations") null else key)
+        res.onSuccess {
+            repo.recordProviderSuccess(providerId, "test", 0, 0)
+        }
+        res.onFailure {
+            repo.recordProviderFailure(providerId, "test", parseHttpCode(it.message ?: ""), it.message ?: "test échoué")
+        }
+        return res
     }
 
     private fun resolveModel(id: String): AiModel? {
@@ -197,13 +245,11 @@ class FailoverEngine(
     }
 
     private fun buildCandidateList(selectedId: String): List<AiModel> {
-        // Modèle précis choisi : aucune bascule silencieuse vers un autre modèle
         if (selectedId != "auto") {
             val resolved = resolveModel(selectedId)
             return if (resolved != null) listOf(resolved) else emptyList()
         }
 
-        // Mode Auto : tous les modèles statiques + synchronisés des fournisseurs actifs
         val activeIds = mutableSetOf<String>()
         for (p in DefaultProviders.list) {
             if (p.id == "aihorde") continue
