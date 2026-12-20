@@ -15,6 +15,15 @@ class OpenAiClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private fun buildChatUrl(baseUrl: String): String {
+        val trimmed = baseUrl.trimEnd('/')
+        return when {
+            trimmed.endsWith("/chat/completions") -> trimmed
+            trimmed.contains("pollinations.ai") -> trimmed
+            else -> "$trimmed/chat/completions"
+        }
+    }
+
     fun chatCompletion(
         baseUrl: String,
         apiKey: String?,
@@ -24,7 +33,7 @@ class OpenAiClient {
         temperature: Double = 0.7
     ): Result<String> {
         if (baseUrl.isBlank()) return Result.failure(IOException("URL de base manquante"))
-        val url = baseUrl.trimEnd('/') + "/chat/completions"
+        val url = buildChatUrl(baseUrl)
         val json = JSONObject().apply {
             put("model", model)
             put("max_tokens", maxTokens)
@@ -44,7 +53,7 @@ class OpenAiClient {
             builder.addHeader("Authorization", "Bearer $apiKey")
         }
         builder.addHeader("HTTP-Referer", "https://github.com/fazilbenyelles/tape-DzLLMRouter")
-        builder.addHeader("X-Title", "DzLLMRouter")
+        builder.addHeader("X-Title", "FazilBnLLMAPI")
 
         return try {
             client.newCall(builder.build()).execute().use { resp ->
@@ -67,6 +76,32 @@ class OpenAiClient {
                     Result.failure(IOException("Réponse vide du modèle"))
                 } else {
                     Result.success(content)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun testConnection(baseUrl: String, apiKey: String?): Result<String> {
+        if (baseUrl.isBlank()) return Result.failure(IOException("URL manquante"))
+        val trimmed = baseUrl.trimEnd('/')
+        if (trimmed.contains("pollinations.ai")) {
+            return chatCompletion(trimmed, null, "openai", listOf("user" to "ping"), maxTokens = 8)
+        }
+        val modelsUrl = if (trimmed.endsWith("/chat/completions")) {
+            trimmed.removeSuffix("/chat/completions") + "/models"
+        } else "$trimmed/models"
+        val builder = Request.Builder().url(modelsUrl).get()
+        if (!apiKey.isNullOrBlank()) builder.addHeader("Authorization", "Bearer $apiKey")
+        return try {
+            client.newCall(builder.build()).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    Result.success("OK")
+                } else if (resp.code == 404 || resp.code == 405) {
+                    chatCompletion(baseUrl, apiKey, "gpt-4o-mini", listOf("user" to "ping"), maxTokens = 8)
+                } else {
+                    Result.failure(IOException("HTTP ${resp.code}"))
                 }
             }
         } catch (e: Exception) {
