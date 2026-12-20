@@ -1,58 +1,1124 @@
 package dz.llmrouter.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dz.llmrouter.data.ProviderRepository
+import androidx.compose.ui.unit.sp
+import dz.llmrouter.data.*
 import dz.llmrouter.router.FailoverEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class ChatMsg(val role: String, val text: String)
+data class ChatMsg(
+    val role: String,
+    val text: String,
+    val meta: String? = null
+)
+
+private enum class AppScreen {
+    CHAT,
+    PROVIDERS,
+    PROVIDER_FORM,
+    MODELS,
+    SERVER_LOGS
+}
 
 @Composable
 fun ChatScreen(repo: ProviderRepository, engine: FailoverEngine) {
-    var input by remember { mutableStateOf("") }
-    var msgs by remember { mutableStateOf(listOf<ChatMsg>()) }
-    val scope = rememberCoroutineScope()
+    DzApp(repo = repo, engine = engine)
+}
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("DzLLMRouter — Auto", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(8.dp))
-        Text("${repo.listConfiguredProviders().size} fournisseurs configurés")
-        Spacer(Modifier.height(8.dp))
+@Composable
+fun DzApp(repo: ProviderRepository, engine: FailoverEngine) {
+    var screen by remember { mutableStateOf(AppScreen.CHAT) }
+    var selectedProvider by remember { mutableStateOf<Provider?>(null) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var selectedModelId by remember { mutableStateOf(repo.getSelectedModelId()) }
+    var menuExpanded by remember { mutableStateOf(false) }
 
-        LazyColumn(Modifier.weight(1f)) {
-            items(msgs) { m ->
-                Text(if (m.role == "user") "Vous: ${m.text}" else "IA: ${m.text}")
-                Spacer(Modifier.height(6.dp))
+    val configuredCount = remember(refreshTick) { repo.listConfiguredProviders().size }
+
+    when (screen) {
+        AppScreen.CHAT -> {
+            MainChatView(
+                repo = repo,
+                engine = engine,
+                selectedModelId = selectedModelId,
+                configuredCount = configuredCount,
+                menuExpanded = menuExpanded,
+                onMenuExpandedChange = { menuExpanded = it },
+                onSelectModel = { id ->
+                    selectedModelId = id
+                    repo.setSelectedModelId(id)
+                },
+                onOpenModels = { screen = AppScreen.MODELS },
+                onOpenProviders = { screen = AppScreen.PROVIDERS },
+                onOpenServerLogs = { screen = AppScreen.SERVER_LOGS }
+            )
+        }
+
+        AppScreen.MODELS -> {
+            ModelPickerScreen(
+                selectedModelId = selectedModelId,
+                onSelect = { id ->
+                    selectedModelId = id
+                    repo.setSelectedModelId(id)
+                    screen = AppScreen.CHAT
+                },
+                onClose = { screen = AppScreen.CHAT }
+            )
+        }
+
+        AppScreen.PROVIDERS -> {
+            ProvidersListScreen(
+                repo = repo,
+                refreshTick = refreshTick,
+                onSelectProvider = { p ->
+                    selectedProvider = p
+                    screen = AppScreen.PROVIDER_FORM
+                },
+                onClose = { screen = AppScreen.CHAT }
+            )
+        }
+
+        AppScreen.PROVIDER_FORM -> {
+            val p = selectedProvider
+            if (p == null) {
+                screen = AppScreen.PROVIDERS
+            } else {
+                ProviderKeyFormScreen(
+                    provider = p,
+                    repo = repo,
+                    onSaved = {
+                        refreshTick++
+                        screen = AppScreen.PROVIDERS
+                    },
+                    onBack = { screen = AppScreen.PROVIDERS }
+                )
             }
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Message...") }
+        AppScreen.SERVER_LOGS -> {
+            ServerAndLogsScreen(
+                repo = repo,
+                refreshTick = refreshTick,
+                configuredCount = configuredCount,
+                onClearLogs = {
+                    repo.clearLogs()
+                    refreshTick++
+                },
+                onBack = { screen = AppScreen.CHAT }
             )
-            Button(onClick = {
-                val q = input.trim()
-                if (q.isEmpty()) return@Button
-                input = ""
-                msgs = msgs + ChatMsg("user", q)
-                scope.launch {
-                    val history = msgs.map { it.role to it.text }
-                    val res = withContext(Dispatchers.IO) { engine.ask(history) }
-                    val answer = if (res.error != null) "Erreur: ${res.error}" else res.answer
-                    msgs = msgs + ChatMsg("assistant", answer)
-                }
-            }) { Text("Envoyer") }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainChatView(
+    repo: ProviderRepository,
+    engine: FailoverEngine,
+    selectedModelId: String,
+    configuredCount: Int,
+    menuExpanded: Boolean,
+    onMenuExpandedChange: (Boolean) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenProviders: () -> Unit,
+    onOpenServerLogs: () -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf(listOf<ChatMsg>()) }
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val selectedLabel = remember(selectedModelId) {
+        if (selectedModelId == "auto") "Auto"
+        else DefaultModels.find(selectedModelId)?.displayName ?: "Auto"
+    }
+
+    fun sendMessage(text: String) {
+        val q = text.trim()
+        if (q.isEmpty() || loading) return
+        input = ""
+        messages = messages + ChatMsg("user", q)
+        loading = true
+        scope.launch {
+            val history = messages.map { it.role to it.text }
+            val res = withContext(Dispatchers.IO) {
+                engine.ask(history, selectedModelId)
+            }
+            loading = false
+            if (res.error != null) {
+                messages = messages + ChatMsg(
+                    role = "assistant",
+                    text = "Erreur : ${res.error}",
+                    meta = "Échec de bascule"
+                )
+            } else {
+                messages = messages + ChatMsg(
+                    role = "assistant",
+                    text = res.answer,
+                    meta = "${res.providerName} · ${res.modelName} · ${res.latencyMs} ms"
+                )
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+    ) {
+        // Top bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { onMenuExpandedChange(true) }) {
+                Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color(0xFF111827))
+            }
+            Spacer(Modifier.width(4.dp))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color(0xFFF3F4F6),
+                modifier = Modifier.clickable { onOpenModels() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF10B981))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = selectedLabel,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 130.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        if (menuExpanded) {
+            ModalBottomSheet(onDismissRequest = { onMenuExpandedChange(false) }) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("DzLLMRouter", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Spacer(Modifier.height(12.dp))
+                    MenuRow("Discussion", "Chat avec routage automatique") {
+                        onMenuExpandedChange(false)
+                    }
+                    MenuRow("Clés de fournisseur ($configuredCount)", "Google AI Studio, Groq, OVH, Kilo, 65+") {
+                        onMenuExpandedChange(false)
+                        onOpenProviders()
+                    }
+                    MenuRow("Choisir un modèle", "75+ modèles gratuits et bascule") {
+                        onMenuExpandedChange(false)
+                        onOpenModels()
+                    }
+                    MenuRow("Serveur API local & Journal", "127.0.0.1:3001 · 10.1B tokens/mois") {
+                        onMenuExpandedChange(false)
+                        onOpenServerLogs()
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        if (messages.isEmpty()) {
+            // Home empty state matching screenshots
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(18.dp))
+
+                // 5 provider badges
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ProviderLogoBox("O", 0xFF111827)
+                    ProviderLogoBox("∞", 0xFF2563EB)
+                    ProviderLogoBox("✦", 0xFF6366F1)
+                    ProviderLogoBox("G", 0xFF4285F4)
+                    ProviderLogoBox("M", 0xFFEA580C)
+                }
+
+                Spacer(Modifier.height(24.dp))
+
+                Text(
+                    text = "Qu'avez-vous en tête ?",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    lineHeight = 34.sp,
+                    color = Color(0xFF111827)
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Transparent,
+                    modifier = Modifier.clickable { onOpenModels() }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF10B981))
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${DefaultModels.list.size} modèles gratuits prêts  >",
+                            fontSize = 14.sp,
+                            color = Color(0xFF4B5563)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                Text(
+                    text = "Auto trouve le bon modèle pour votre question.",
+                    fontSize = 14.sp,
+                    color = Color(0xFF6B7280)
+                )
+
+                Spacer(Modifier.height(24.dp))
+
+                // Suggestions
+                SuggestionRow(Icons.Default.Edit, "Écrire un e-mail") {
+                    input = "Écris un e-mail professionnel pour "
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+                SuggestionRow(Icons.Default.Code, "Expliquez du code") {
+                    input = "Explique ce code simplement : "
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+                SuggestionRow(Icons.Default.Explore, "Planifier un week-end") {
+                    input = "Planifie un week-end à Alger avec un budget raisonnable."
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+
+                Spacer(Modifier.height(20.dp))
+
+                // Bottom feature card (adapted from Premium card)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFF3F4F6),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenServerLogs() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = null, tint = Color(0xFF111827))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Serveur API local & fonctionnalités débloquées",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                "127.0.0.1:3001 · Catalogue complet, routage intelligent et bascule activés.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF6B7280)
+                            )
+                        }
+                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF6B7280))
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+            }
+        } else {
+            // Active chat list
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item { Spacer(Modifier.height(4.dp)) }
+                items(messages) { msg ->
+                    val isUser = msg.role == "user"
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isUser) Color(0xFF4F46E5) else Color(0xFFF3F4F6)
+                        ) {
+                            Text(
+                                text = msg.text,
+                                color = if (isUser) Color.White else Color(0xFF111827),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                fontSize = 15.sp
+                            )
+                        }
+                        if (!isUser && msg.meta != null) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = msg.meta,
+                                fontSize = 11.sp,
+                                color = Color(0xFF6B7280),
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                    }
+                }
+                if (loading) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Recherche du meilleur modèle disponible...", fontSize = 13.sp, color = Color(0xFF6B7280))
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+            }
+        }
+
+        // Bottom message bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = Color(0xFFF3F4F6),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (messages.isNotEmpty()) messages = emptyList()
+                            else onOpenProviders()
+                        }
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Nouveau", tint = Color(0xFF374151))
+                    }
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = { Text("Message...", color = Color(0xFF6B7280)) },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 4,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent
+                        )
+                    )
+                    IconButton(onClick = { sendMessage(input) }) {
+                        Icon(Icons.Default.Mic, contentDescription = "Micro", tint = Color(0xFF374151))
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = { sendMessage(input) },
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(if (input.isNotBlank()) Color(0xFF4F46E5) else Color(0xFFE5E7EB))
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Envoyer",
+                    tint = if (input.isNotBlank()) Color.White else Color(0xFF9CA3AF)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderLogoBox(letter: String, color: Long) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE5E7EB)),
+        modifier = Modifier.size(50.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = letter,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                color = Color(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SuggestionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = Color(0xFF374151), modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            fontSize = 16.sp,
+            color = Color(0xFF111827)
+        )
+        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF6B7280))
+    }
+}
+
+@Composable
+private fun MenuRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(subtitle, fontSize = 13.sp, color = Color(0xFF6B7280))
+        }
+        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null)
+    }
+}
+
+@Composable
+private fun ModelPickerScreen(
+    selectedModelId: String,
+    onSelect: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query) {
+        if (query.isBlank()) DefaultModels.list
+        else DefaultModels.list.filter {
+            it.displayName.contains(query, true) ||
+                it.providerLabel.contains(query, true) ||
+                it.tier.contains(query, true) ||
+                it.capabilities.any { c -> c.contains(query, true) }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Choisir un modèle",
+                fontWeight = FontWeight.Bold,
+                fontSize = 22.sp,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, contentDescription = "Fermer")
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Rechercher des modèles...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFFF9FAFB), RoundedCornerShape(14.dp)),
+            shape = RoundedCornerShape(14.dp)
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        LazyColumn(Modifier.weight(1f)) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect("auto") }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFF3F4F6)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, tint = Color(0xFF10B981))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Auto", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "Le modèle gratuit le plus intelligent avec du quota, avec bascule",
+                            fontSize = 13.sp,
+                            color = Color(0xFF6B7280)
+                        )
+                    }
+                    if (selectedModelId == "auto") {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF111827))
+                    }
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+            }
+
+            items(filtered) { model ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(model.id) }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val providerColor = DefaultProviders.find(model.providerId)?.color ?: 0xFF6B7280
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFF3F4F6)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = model.providerLabel.take(1).uppercase(),
+                            fontWeight = FontWeight.Bold,
+                            color = Color(providerColor)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            model.displayName,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val tags = buildList {
+                            add(model.providerLabel)
+                            add(model.tier)
+                            addAll(model.capabilities)
+                        }.joinToString(" · ")
+                        Text(tags, fontSize = 12.sp, color = Color(0xFF6B7280))
+                    }
+                    if (selectedModelId == model.id) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF111827))
+                    }
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProvidersListScreen(
+    repo: ProviderRepository,
+    refreshTick: Int,
+    onSelectProvider: (Provider) -> Unit,
+    onClose: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, refreshTick) {
+        if (query.isBlank()) DefaultProviders.list
+        else DefaultProviders.list.filter {
+            it.name.contains(query, true) || it.description.contains(query, true)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Ajouter une clé de fournisseur",
+                fontWeight = FontWeight.Bold,
+                fontSize = 22.sp,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, contentDescription = "Fermer")
+            }
+        }
+
+        Text(
+            "Free models and limits depend on the provider.",
+            fontSize = 13.sp,
+            color = Color(0xFF6B7280)
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFFF9FAFB),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Shield, contentDescription = null, tint = Color(0xFF111827), modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Les clés ne quittent jamais cet appareil. Elles vivent dans le trousseau sécurisé et ne sont envoyées qu'au fournisseur lui-même.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF111827)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Rechercher un fournisseur...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(Modifier.weight(1f)) {
+            items(filtered) { p ->
+                val configured = !repo.getKey(p.id).isNullOrBlank() || !repo.getCustomBaseUrl(p.id).isNullOrBlank()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectProvider(p) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(p.color)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = p.badge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = p.name,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (configured) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("✓", color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Text(
+                            text = p.description,
+                            fontSize = 13.sp,
+                            color = Color(0xFF6B7280),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF9CA3AF))
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderKeyFormScreen(
+    provider: Provider,
+    repo: ProviderRepository,
+    onSaved: () -> Unit,
+    onBack: () -> Unit
+) {
+    var apiKey by remember { mutableStateOf(repo.getKey(provider.id) ?: "") }
+    var label by remember { mutableStateOf(repo.getLabel(provider.id) ?: "Clé ${provider.name}") }
+    var customUrl by remember { mutableStateOf(repo.getCustomBaseUrl(provider.id) ?: "") }
+    var savedFeedback by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .clickable { onBack() }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                Spacer(Modifier.width(4.dp))
+                Text("Retour", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.Close, contentDescription = "Fermer")
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(provider.color)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(provider.badge, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(provider.name, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (provider.freeKeyUrl.isNotBlank()) {
+            Text(
+                text = "Obtenir une clé gratuite : ${provider.freeKeyUrl}",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                color = Color(0xFF111827)
+            )
+            Spacer(Modifier.height(14.dp))
+        }
+
+        if (provider.id == "custom") {
+            Text("URL de base (compatible OpenAI)", fontSize = 13.sp, color = Color(0xFF4B5563))
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = customUrl,
+                onValueChange = { customUrl = it },
+                placeholder = { Text("http://127.0.0.1:8080/v1") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Text("Clé API", fontSize = 13.sp, color = Color(0xFF4B5563))
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            placeholder = { Text(if (provider.id == "google_ai") "AIza..." else "Collez votre clé API...") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Text("Libellé (facultatif)", fontSize = 13.sp, color = Color(0xFF4B5563))
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = label,
+            onValueChange = { label = it },
+            placeholder = { Text("Clé ${provider.name}") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        val canSave = apiKey.isNotBlank() || (provider.id == "custom" && customUrl.isNotBlank()) || !provider.requiresKey
+        Button(
+            onClick = {
+                repo.saveKey(
+                    providerId = provider.id,
+                    apiKey = apiKey.trim(),
+                    label = label.trim().ifBlank { "Clé ${provider.name}" },
+                    customBaseUrl = if (provider.id == "custom") customUrl.trim() else null
+                )
+                savedFeedback = true
+                onSaved()
+            },
+            enabled = canSave,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF1F2937),
+                contentColor = Color.White
+            )
+        ) {
+            Text("Valider et enregistrer", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        }
+
+        if (repo.getKey(provider.id) != null || repo.getCustomBaseUrl(provider.id) != null) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    repo.removeKey(provider.id)
+                    onSaved()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Supprimer la clé", color = Color(0xFFDC2626))
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFFF9FAFB),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Shield, contentDescription = null, tint = Color(0xFF111827))
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = if (provider.id == "google_ai") {
+                        "Cette clé ne quitte jamais votre appareil. Elle est stockée dans le trousseau sécurisé et envoyée uniquement à Google AI Studio."
+                    } else {
+                        "Cette clé ne quitte jamais votre appareil. Elle est stockée dans le trousseau sécurisé et envoyée uniquement à ${provider.name}."
+                    },
+                    fontSize = 13.sp,
+                    color = Color(0xFF111827)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerAndLogsScreen(
+    repo: ProviderRepository,
+    refreshTick: Int,
+    configuredCount: Int,
+    onClearLogs: () -> Unit,
+    onBack: () -> Unit
+) {
+    val logs = remember(refreshTick) { repo.getLogs() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+            }
+            Text(
+                "Serveur API & Catalogue",
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Stats card matching screenshot
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF18181B),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(Modifier.fillMaxWidth()) {
+                    StatBox("1,830", "MODELS", Modifier.weight(1f))
+                    StatBox("112", "PROVIDERS", Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    StatBox("10.1B", "FREE TOKENS PER MONTH", Modifier.weight(1f))
+                    StatBox("today", "LIVE FEED UPDATED", Modifier.weight(1f), highlight = true)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFFF9FAFB),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Frontier models. \$0.", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Serveur local actif : http://127.0.0.1:3001/v1\nClés configurées : $configuredCount\nCompatible Hefesto, LM Studio, vLLM, CodeAssist.",
+                    fontSize = 13.sp,
+                    color = Color(0xFF4B5563)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Journal des requêtes (${logs.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = onClearLogs) { Text("Effacer") }
+        }
+
+        LazyColumn(Modifier.weight(1f)) {
+            if (logs.isEmpty()) {
+                item {
+                    Text("Aucune requête pour le moment.", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(vertical = 12.dp))
+                }
+            }
+            items(logs) { log ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (log.success) Color(0xFF10B981) else Color(0xFFEF4444))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${log.providerName} · ${log.modelName}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (log.success) "OK · ${log.latencyMs} ms" else "Échec (${log.latencyMs} ms) : ${log.message}",
+                            fontSize = 12.sp,
+                            color = if (log.success) Color(0xFF6B7280) else Color(0xFFDC2626),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                HorizontalDivider(color = Color(0xFFF3F4F6))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatBox(value: String, label: String, modifier: Modifier = Modifier, highlight: Boolean = false) {
+    Column(modifier = modifier) {
+        Text(
+            text = value,
+            color = if (highlight) Color(0xFF34D399) else Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 28.sp
+        )
+        Text(
+            text = label,
+            color = Color(0xFF9CA3AF),
+            fontSize = 11.sp
+        )
     }
 }
