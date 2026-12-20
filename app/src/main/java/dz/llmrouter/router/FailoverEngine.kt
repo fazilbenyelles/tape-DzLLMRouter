@@ -32,20 +32,25 @@ class FailoverEngine(
         if (candidates.isEmpty()) {
             return FailoverResult(
                 "none", "Aucun", "none", "Aucun",
-                "", 0, "Aucun fournisseur configuré."
+                "", 0, "Aucun fournisseur disponible pour ce modèle."
             )
         }
 
-        var lastError = "Échec de tous les fournisseurs"
+        var lastError = "Échec du fournisseur"
         for (model in candidates) {
             val provider = DefaultProviders.find(model.providerId) ?: continue
             val customUrl = repo.getCustomBaseUrl(provider.id)
             val baseUrl = customUrl?.takeIf { it.isNotBlank() } ?: provider.baseUrl
-            if (baseUrl.isBlank()) continue
+            if (baseUrl.isBlank()) {
+                lastError = "${provider.name} : URL de base manquante"
+                continue
+            }
 
             var key = repo.getKey(provider.id)
-            if (provider.requiresKey && key.isNullOrBlank()) continue
-            if (provider.id == "aihorde" && key.isNullOrBlank()) key = "0000000000"
+            if (provider.requiresKey && key.isNullOrBlank()) {
+                lastError = "${provider.name} : clé API manquante"
+                continue
+            }
 
             val start = System.currentTimeMillis()
             val res = client.chatCompletion(
@@ -83,7 +88,7 @@ class FailoverEngine(
 
             res.onFailure { err ->
                 val msg = err.message ?: "Erreur inconnue"
-                lastError = msg
+                lastError = "${provider.name} (${model.displayName}) : $msg"
                 repo.addLog(
                     RequestLog(
                         timestamp = System.currentTimeMillis(),
@@ -113,16 +118,24 @@ class FailoverEngine(
     fun testProvider(providerId: String): Result<String> {
         val p = DefaultProviders.find(providerId) ?: return Result.failure(IOException("Fournisseur inconnu"))
         val baseUrl = repo.getCustomBaseUrl(providerId)?.takeIf { it.isNotBlank() } ?: p.baseUrl
-        val key = if (p.id == "aihorde") (repo.getKey(providerId) ?: "0000000000") else repo.getKey(providerId)
+        val key = repo.getKey(providerId)
         return client.testConnection(baseUrl, if (p.id == "pollinations") null else key)
     }
 
     private fun buildCandidateList(selectedId: String): List<AiModel> {
+        // Si un modèle précis est choisi : AUCUNE bascule silencieuse
+        if (selectedId != "auto") {
+            val selected = DefaultModels.find(selectedId)
+            return if (selected != null) listOf(selected) else emptyList()
+        }
+
+        // Mode Auto uniquement : bascule entre fournisseurs actifs compatibles OpenAI
         val activeIds = mutableSetOf<String>()
         for (p in DefaultProviders.list) {
-            if (!p.requiresKey) {
+            if (p.id == "aihorde") continue // non compatible /chat/completions OpenAI
+            if (!p.requiresKey && p.baseUrl.isNotBlank()) {
                 activeIds.add(p.id)
-            } else if (!repo.getKey(p.id).isNullOrBlank() && repo.isProviderEnabled(p.id)) {
+            } else if (p.requiresKey && !repo.getKey(p.id).isNullOrBlank() && repo.isProviderEnabled(p.id)) {
                 activeIds.add(p.id)
             }
         }
@@ -130,17 +143,7 @@ class FailoverEngine(
             activeIds.add("custom")
         }
 
-        val result = mutableListOf<AiModel>()
-
-        if (selectedId != "auto") {
-            DefaultModels.find(selectedId)?.let { selected ->
-                if (selected.providerId in activeIds) {
-                    result.add(selected)
-                }
-            }
-        }
-
-        val activeModels = DefaultModels.list
+        return DefaultModels.list
             .filter { it.providerId in activeIds }
             .sortedWith(
                 compareBy<AiModel>(
@@ -148,9 +151,7 @@ class FailoverEngine(
                     { tierRank(it.tier) }
                 )
             )
-        result.addAll(activeModels)
-
-        return result.distinctBy { it.id }
+            .distinctBy { it.id }
     }
 
     private fun tierRank(tier: String): Int = when (tier) {
