@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dz.llmrouter.data.AiModel
 import dz.llmrouter.data.DefaultModels
 import dz.llmrouter.data.DefaultProviders
 import dz.llmrouter.data.Provider
@@ -95,6 +96,8 @@ fun DzApp(repo: ProviderRepository, engine: FailoverEngine) {
 
         AppScreen.MODELS -> {
             ModelPickerScreen(
+                repo = repo,
+                engine = engine,
                 selectedModelId = selectedModelId,
                 onSelect = { id ->
                     selectedModelId = id
@@ -148,6 +151,7 @@ fun DzApp(repo: ProviderRepository, engine: FailoverEngine) {
         AppScreen.SERVER_LOGS -> {
             ServerAndLogsScreen(
                 repo = repo,
+                engine = engine,
                 refreshTick = refreshTick,
                 configuredCount = configuredCount,
                 onClearLogs = {
@@ -181,7 +185,11 @@ private fun MainChatView(
 
     val selectedLabel = remember(selectedModelId) {
         if (selectedModelId == "auto") "Auto"
-        else DefaultModels.find(selectedModelId)?.displayName ?: "Auto"
+        else {
+            DefaultModels.find(selectedModelId)?.displayName
+                ?: DefaultModels.parseDynamicId(selectedModelId)?.second
+                ?: "Auto"
+        }
     }
 
     fun sendMessage(text: String) {
@@ -249,7 +257,7 @@ private fun MainChatView(
                         fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 130.dp)
+                        modifier = Modifier.widthIn(max = 140.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -269,7 +277,7 @@ private fun MainChatView(
                         onMenuExpandedChange(false)
                         onOpenKeys()
                     }
-                    MenuRow("Choisir un modèle", "Modèles gratuits et bascule") {
+                    MenuRow("Choisir un modèle", "${DefaultModels.list.size}+ modèles + synchronisation") {
                         onMenuExpandedChange(false)
                         onOpenModels()
                     }
@@ -333,7 +341,7 @@ private fun MainChatView(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "${DefaultModels.list.size} modèles gratuits prêts  >",
+                            text = "${engine.getCatalogModels().size} modèles gratuits prêts  >",
                             fontSize = 14.sp,
                             color = Color(0xFF4B5563)
                         )
@@ -439,11 +447,11 @@ private fun MainChatView(
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                             Text(
-    if (selectedModelId == "auto") "Recherche du meilleur modèle disponible..."
-    else "Appel de $selectedLabel...",
-    fontSize = 13.sp,
-    color = Color(0xFF6B7280)
-)
+                                if (selectedModelId == "auto") "Recherche du meilleur modèle disponible..."
+                                else "Appel de $selectedLabel...",
+                                fontSize = 13.sp,
+                                color = Color(0xFF6B7280)
+                            )
                         }
                     }
                 }
@@ -800,15 +808,24 @@ private fun MenuRow(title: String, subtitle: String, onClick: () -> Unit) {
 
 @Composable
 private fun ModelPickerScreen(
+    repo: ProviderRepository,
+    engine: FailoverEngine,
     selectedModelId: String,
     onSelect: (String) -> Unit,
     onClose: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(query) {
-        if (query.isBlank()) DefaultModels.list
-        else DefaultModels.list.filter {
+    var syncedModels by remember { mutableStateOf(repo.getAllSyncedModels()) }
+    var syncing by remember { mutableStateOf(false) }
+    var syncMessage by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    val allModels = remember(syncedModels, query) {
+        val base = (DefaultModels.list + syncedModels).distinctBy { it.id }
+        if (query.isBlank()) base
+        else base.filter {
             it.displayName.contains(query, true) ||
+                it.providerId.contains(query, true) ||
                 it.providerLabel.contains(query, true) ||
                 it.tier.contains(query, true) ||
                 it.capabilities.any { c -> c.contains(query, true) }
@@ -836,7 +853,55 @@ private fun ModelPickerScreen(
                 Icon(Icons.Default.Close, contentDescription = "Fermer")
             }
         }
-        Spacer(Modifier.height(10.dp))
+
+        Text(
+            "${allModels.size} modèles affichés · ${syncedModels.size} synchronisés" +
+                if (repo.getLastSyncTime().isNotBlank()) " · dernière synchro ${repo.getLastSyncTime()}" else "",
+            fontSize = 12.sp,
+            color = Color(0xFF6B7280)
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    if (!syncing) {
+                        syncing = true
+                        syncMessage = "Synchronisation en cours..."
+                        scope.launch {
+                            val report = withContext(Dispatchers.IO) { engine.syncAllModels() }
+                            syncedModels = repo.getAllSyncedModels()
+                            syncing = false
+                            syncMessage = "OK: ${report.totalModels} modèles depuis ${report.successCount} fournisseurs" +
+                                if (report.errors.isNotEmpty()) " (${report.errors.size} erreurs)" else ""
+                        }
+                    }
+                },
+                enabled = !syncing,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (syncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(if (syncing) "Synchronisation..." else "Synchroniser les modèles")
+            }
+        }
+
+        if (syncMessage.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(syncMessage, fontSize = 12.sp, color = Color(0xFF4B5563))
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         OutlinedTextField(
             value = query,
@@ -885,7 +950,7 @@ private fun ModelPickerScreen(
                 HorizontalDivider(color = Color(0xFFF3F4F6))
             }
 
-            items(filtered) { model ->
+            items(allModels) { model ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1273,12 +1338,14 @@ private fun ProviderKeyFormScreen(
 @Composable
 private fun ServerAndLogsScreen(
     repo: ProviderRepository,
+    engine: FailoverEngine,
     refreshTick: Int,
     configuredCount: Int,
     onClearLogs: () -> Unit,
     onBack: () -> Unit
 ) {
     val logs = remember(refreshTick) { repo.getLogs() }
+    val catalogCount = remember(refreshTick) { engine.getCatalogModels().size }
 
     Column(
         modifier = Modifier
@@ -1310,8 +1377,8 @@ private fun ServerAndLogsScreen(
         ) {
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.fillMaxWidth()) {
-                    StatBox("1,830", "MODELS", Modifier.weight(1f))
-                    StatBox("112", "PROVIDERS", Modifier.weight(1f))
+                    StatBox("$catalogCount", "MODELS", Modifier.weight(1f))
+                    StatBox("${DefaultProviders.list.size}", "PROVIDERS", Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth()) {
@@ -1332,7 +1399,7 @@ private fun ServerAndLogsScreen(
                 Text("Frontier models. \$0.", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Serveur local actif : http://127.0.0.1:3001/v1\nClés configurées : $configuredCount\nCompatible Hefesto, LM Studio, vLLM, CodeAssist.",
+                    "Serveur local actif : http://127.0.0.1:3001/v1\nClés configurées : $configuredCount\nModèles synchronisés : ${repo.getAllSyncedModels().size}\nDernière synchro : ${repo.getLastSyncTime().ifBlank { "jamais" }}\nCompatible Hefesto, LM Studio, vLLM, CodeAssist.",
                     fontSize = 13.sp,
                     color = Color(0xFF4B5563)
                 )
