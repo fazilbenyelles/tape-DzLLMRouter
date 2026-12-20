@@ -75,7 +75,7 @@ class TermuxBridge(private val context: Context) {
             putExtra(EXTRA_PATH, TERMUX_BASH)
             putExtra(EXTRA_ARGUMENTS, arrayOf("-c", wrapped))
             putExtra(EXTRA_WORKDIR, "/data/data/com.termux/files/home")
-            putExtra(EXTRA_BACKGROUND, false)
+            putExtra(EXTRA_BACKGROUND, true)
             putExtra(EXTRA_SESSION_ACTION, "0")
         }
 
