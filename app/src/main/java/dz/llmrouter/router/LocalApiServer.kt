@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class LocalApiServer(
-    port: Int = 3001,
+    private val port: Int = 3001,
     private val engine: FailoverEngine
 ) : NanoHTTPD(port) {
 
@@ -24,7 +24,13 @@ class LocalApiServer(
             )
             "/v1/models" -> withCors(handleModels())
             "/v1/chat/completions" -> withCors(handleChat(session))
-            else -> withCors(newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", """{"error":"Not found"}"""))
+            else -> withCors(
+                newFixedLengthResponse(
+                    Response.Status.NOT_FOUND,
+                    "application/json",
+                    """{"error":"Not found"}"""
+                )
+            )
         }
     }
 
@@ -54,7 +60,9 @@ class LocalApiServer(
         return try {
             session.parseBody(files)
             val body = files["postData"] ?: return newFixedLengthResponse(
-                Response.Status.BAD_REQUEST, "application/json", """{"error":{"message":"empty body"}}"""
+                Response.Status.BAD_REQUEST,
+                "application/json",
+                """{"error":{"message":"empty body"}}"""
             )
             val json = JSONObject(body)
             val modelReq = json.optString("model", "auto").ifBlank { "auto" }
