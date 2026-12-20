@@ -1,6 +1,5 @@
 package dz.llmrouter.router
 
-import dz.llmrouter.data.DefaultModels
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +18,7 @@ class LocalApiServer(
                 newFixedLengthResponse(
                     Response.Status.OK,
                     "application/json",
-                    """{"status":"ok","app":"DzLLMRouter","endpoint":"http://127.0.0.1:$port/v1"}"""
+                    """{"status":"ok","app":"FazilBnLLMAPI","endpoint":"http://127.0.0.1:$port/v1"}"""
                 )
             )
             "/v1/models" -> withCors(handleModels())
@@ -39,9 +38,9 @@ class LocalApiServer(
         data.put(JSONObject().apply {
             put("id", "auto")
             put("object", "model")
-            put("owned_by", "dz-llmrouter")
+            put("owned_by", "fazilbn-llmapi")
         })
-        DefaultModels.list.forEach { m ->
+        engine.getCatalogModels().forEach { m ->
             data.put(JSONObject().apply {
                 put("id", m.id)
                 put("object", "model")
@@ -89,7 +88,7 @@ class LocalApiServer(
             if (stream) {
                 val created = System.currentTimeMillis() / 1000
                 val chunk1 = JSONObject().apply {
-                    put("id", "chatcmpl-dz")
+                    put("id", "chatcmpl-fazil")
                     put("object", "chat.completion.chunk")
                     put("created", created)
                     put("model", res.modelId)
@@ -103,7 +102,7 @@ class LocalApiServer(
                     }))
                 }
                 val chunk2 = JSONObject().apply {
-                    put("id", "chatcmpl-dz")
+                    put("id", "chatcmpl-fazil")
                     put("object", "chat.completion.chunk")
                     put("created", created)
                     put("model", res.modelId)
@@ -117,7 +116,7 @@ class LocalApiServer(
                 return newFixedLengthResponse(Response.Status.OK, "text/event-stream", sse)
             } else {
                 val out = JSONObject().apply {
-                    put("id", "chatcmpl-dz")
+                    put("id", "chatcmpl-fazil")
                     put("object", "chat.completion")
                     put("created", System.currentTimeMillis() / 1000)
                     put("model", res.modelId)
