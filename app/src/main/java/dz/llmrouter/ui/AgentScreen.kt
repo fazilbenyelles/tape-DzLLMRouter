@@ -1,7 +1,5 @@
 package dz.llmrouter.ui
 
-import android.content.Context
-import android.net.Uri
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -9,10 +7,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,26 +30,14 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import dz.llmrouter.FileImportUtil
-import dz.llmrouter.agent.AgentEngine
-import dz.llmrouter.agent.AgentEvent
-import dz.llmrouter.agent.AgentHistory
-import dz.llmrouter.agent.AgentSession
-import dz.llmrouter.agent.TermuxBridge
-import dz.llmrouter.agent.ToolExecutor
-import dz.llmrouter.data.AiModel
-import dz.llmrouter.data.ApiKeyEntry
-import dz.llmrouter.data.DefaultModels
-import dz.llmrouter.data.DefaultProviders
-import dz.llmrouter.data.Provider
-import dz.llmrouter.data.ProviderHealth
-import dz.llmrouter.data.ProviderRepository
+import dz.llmrouter.agent.*
+import dz.llmrouter.data.*
 import dz.llmrouter.router.FailoverEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -64,13 +52,11 @@ import java.util.Locale
 data class AgentTemplate(val title: String, val goal: String)
 
 private val TEMPLATES = listOf(
-    AgentTemplate("Jeu Snake complet", "Crée un jeu Snake complet en HTML5 dans snake/index.html avec score, restart, contrôles clavier (flèches/WASD) et tactile. Teste avec un serveur local, vérifie HTTP 200, corrige toute erreur avant de terminer."),
-    AgentTemplate("Jeu Pong 2 joueurs", "Crée un jeu Pong à 2 joueurs en Canvas HTML5 dans pong/index.html avec scores et contrôles W/S et flèches. Teste et corrige si besoin."),
-    AgentTemplate("Calculatrice Python", "Crée une calculatrice Python complète (+, -, *, /, gestion division par zéro) dans calc.py. Teste-la avec plusieurs cas et corrige toute erreur."),
-    AgentTemplate("To-do web app", "Crée une application web to-do dans todo/index.html avec ajout, suppression, marquage terminé, sauvegarde localStorage. Teste et corrige."),
-    AgentTemplate("Memory game", "Crée un jeu Memory (paires d'emojis) dans memory/index.html avec compteur de coups, timer et restart. Teste et corrige."),
-    AgentTemplate("Landing page", "Crée une landing page responsive dans site/index.html avec hero, features, CTA et footer. Teste et corrige."),
-    AgentTemplate("Générateur mot de passe", "Crée une app web générateur de mots de passe dans pwdgen/index.html avec options longueur/chiffres/symboles et bouton copier. Teste et corrige.")
+    AgentTemplate("Jeu Snake complet", "Crée un jeu Snake complet en HTML5 dans snake/index.html avec score, restart, contrôles clavier et tactile. Teste avec run_verify kind=html puis kind=html_run, corrige toute erreur avant de terminer."),
+    AgentTemplate("Jeu Pong 2 joueurs", "Crée un jeu Pong à 2 joueurs en Canvas HTML5 dans pong/index.html. Teste et corrige."),
+    AgentTemplate("To-do web app", "Crée une application web to-do dans todo/index.html avec localStorage. Teste et corrige."),
+    AgentTemplate("Memory game", "Crée un jeu Memory dans memory/index.html avec compteur et timer. Teste et corrige."),
+    AgentTemplate("Landing page", "Crée une landing page responsive dans site/index.html. Teste et corrige.")
 )
 
 @Composable
@@ -78,13 +64,14 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
-    val termux = remember { TermuxBridge(context) }
-    val tools = remember { ToolExecutor(context, termux) }
+
+    val ws = remember { LocalWorkspace(context) }
+    val jsRunner = remember { InternalJsRunner(context) }
+    val tools = remember { ToolExecutor(context, ws, jsRunner) }
     val history = remember { AgentHistory(context) }
     val agent = remember { AgentEngine(repo, engine, tools, history) }
 
-    var panel by remember { mutableStateOf(0) } // 0 timeline, 1 sessions, 2 santé, 3 clés
-    var termuxOk by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf(0) } // 0 timeline, 1 fichiers, 2 sessions, 3 santé, 4 clés
     var storageOk by remember { mutableStateOf(false) }
     var fileCount by remember { mutableStateOf(0) }
     var selectedModelId by remember { mutableStateOf(repo.getSelectedModelId()) }
@@ -93,6 +80,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     var showTemplates by remember { mutableStateOf(false) }
     var showPreviewPick by remember { mutableStateOf(false) }
     var previewHtml by remember { mutableStateOf<String?>(null) }
+    var previewTitle by remember { mutableStateOf("") }
     var goal by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var planMode by remember { mutableStateOf(false) }
@@ -106,31 +94,32 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     var healthTick by remember { mutableStateOf(0) }
     var keys by remember { mutableStateOf(listOf<ApiKeyEntry>()) }
     var keysTick by remember { mutableStateOf(0) }
-    var testingKeyId by remember { mutableStateOf<String?>(null) }
+    var workspaceFiles by remember { mutableStateOf(listOf<File>()) }
+    var filesTick by remember { mutableStateOf(0) }
     var job by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    fun refreshStatus() {
+        storageOk = ws.isReady()
+        fileCount = ws.countFiles()
+        workspaceFiles = withContextSyncList(ws.root)
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
                 val names = withContext(Dispatchers.IO) {
-                    val dir = File("/sdcard/FazilAgent/imports").apply { mkdirs() }
-                    uris.mapNotNull { u -> FileImportUtil.copyUriToImports(context, u, dir) }
+                    uris.mapNotNull { u -> FileImportUtil.copyUriToImports(context, u, ws.importsDir) }
                 }
                 if (names.isNotEmpty()) {
-                    val prefix = if (goal.isBlank()) "" else "\nObjectif: $goal"
-                    goal = "Utilise les fichiers importés dans imports/: ${names.joinToString(", ")}.$prefix"
+                    goal = "Utilise les fichiers importés dans imports/: ${names.joinToString(", ")}.\nObjectif: "
                     Toast.makeText(context, "${names.size} fichier(s) importé(s)", Toast.LENGTH_SHORT).show()
+                    refreshStatus()
+                    filesTick++
                 }
             }
         }
-    }
-
-    fun refreshStatus() {
-        termuxOk = termux.isTermuxInstalled()
-        storageOk = termux.canWriteWorkspace()
-        fileCount = tools.workspace.list()?.size ?: 0
     }
 
     LaunchedEffect(Unit) {
@@ -145,11 +134,10 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
             }
         }
     }
-
-    LaunchedEffect(panel, sessionsTick) { if (panel == 1) sessions = withContext(Dispatchers.IO) { history.listSessions() } }
-    LaunchedEffect(panel, healthTick) { if (panel == 2) health = withContext(Dispatchers.IO) { repo.getProviderHealthList() } }
-    LaunchedEffect(panel, keysTick) { if (panel == 3) keys = withContext(Dispatchers.IO) { repo.listKeys() } }
-
+    LaunchedEffect(panel, filesTick) { if (panel == 1) workspaceFiles = withContextSyncList(ws.root) }
+    LaunchedEffect(panel, sessionsTick) { if (panel == 2) sessions = withContext(Dispatchers.IO) { history.listSessions() } }
+    LaunchedEffect(panel, healthTick) { if (panel == 3) health = withContext(Dispatchers.IO) { repo.getProviderHealthList() } }
+    LaunchedEffect(panel, keysTick) { if (panel == 4) keys = withContext(Dispatchers.IO) { repo.listKeys() } }
     LaunchedEffect(events.size) { if (events.isNotEmpty()) listState.animateScrollToItem(events.size - 1) }
 
     fun startAgent(planOnly: Boolean) {
@@ -157,13 +145,12 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
         val g = goal.trim()
         if (g.isBlank()) return
         running = true
-        val existing = currentSessionId
         job = scope.launch {
             try {
                 val res = agent.runTask(
                     goalInput = g,
                     modelId = selectedModelId,
-                    existingSessionId = existing,
+                    existingSessionId = currentSessionId,
                     planOnly = planOnly,
                     onSession = { s -> currentSessionId = s.id },
                     onStep = { ev -> events.add(ev) }
@@ -175,49 +162,29 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
             } catch (e: Exception) {
                 events.add(AgentEvent(currentSessionId ?: "", events.size, "error", "Exception", e.message ?: "inconnue", null))
             } finally {
-                running = false; job = null; sessionsTick++; refreshStatus()
+                running = false; job = null; sessionsTick++; refreshStatus(); filesTick++
             }
         }
     }
 
     fun cancelAgent() { agent.cancel(); job?.cancel() }
 
-    fun openSession(s: AgentSession) {
-        if (running) return
-        currentSessionId = s.id; goal = s.goal; expanded.clear()
-        scope.launch {
-            val loaded = withContext(Dispatchers.IO) { history.loadSession(s.id) }
-            events.clear(); if (loaded != null) events.addAll(loaded.second)
-            panel = 0
-        }
-    }
-
     fun newSession() {
         if (running) return
         currentSessionId = null; events.clear(); expanded.clear(); goal = ""; lastPlan = ""; panel = 0
     }
 
-    fun exportZipNow() {
-        scope.launch {
-            val res = withContext(Dispatchers.IO) { tools.execute("export_zip", org.json.JSONObject()) }
-            Toast.makeText(context, res.take(120), Toast.LENGTH_LONG).show()
-            refreshStatus()
-        }
-    }
-
-    fun listHtmlFiles(): List<File> =
-        tools.workspace.walkTopDown().filter { it.isFile && it.extension.equals("html", true) && !it.relativeTo(tools.workspace).path.startsWith(".snapshots") }
-            .take(50).toList()
-
     Column(modifier = Modifier.fillMaxSize().background(Color.White).padding(12.dp)) {
+        // Header
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Agent autonome", fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-            IconButton(onClick = { panel = if (panel == 1) 0 else 1; sessionsTick++ }) { Icon(Icons.Default.History, null, tint = Color(0xFF111827)) }
-            IconButton(onClick = { panel = if (panel == 2) 0 else 2; healthTick++ }) { Icon(Icons.Default.FavoriteBorder, null, tint = Color(0xFF111827)) }
-            IconButton(onClick = { panel = if (panel == 3) 0 else 3; keysTick++ }) { Icon(Icons.Default.Key, null, tint = Color(0xFF111827)) }
-            IconButton(onClick = { newSession() }) { Icon(Icons.Default.Add, null, tint = Color(0xFF111827)) }
+            Text("Agent Studio", fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = { panel = if (panel == 2) 0 else 2; sessionsTick++ }) { Icon(Icons.Default.History, "Historique", tint = Color(0xFF111827)) }
+            IconButton(onClick = { panel = if (panel == 3) 0 else 3; healthTick++ }) { Icon(Icons.Default.FavoriteBorder, "Santé", tint = Color(0xFF111827)) }
+            IconButton(onClick = { panel = if (panel == 4) 0 else 4; keysTick++ }) { Icon(Icons.Default.Key, "Clés", tint = Color(0xFF111827)) }
+            IconButton(onClick = { newSession() }) { Icon(Icons.Default.Add, "Nouvelle session", tint = Color(0xFF111827)) }
         }
 
+        // Modèle + statut
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(50), color = Color(0xFFF3F4F6), modifier = Modifier.clickable { showModelDialog = true }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -231,37 +198,23 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            StatusDot(termuxOk, "Termux"); Spacer(Modifier.width(8.dp))
-            StatusDot(storageOk, "Stockage"); Spacer(Modifier.width(8.dp))
+            StatusDot(storageOk, "Moteur interne"); Spacer(Modifier.width(8.dp))
             Text("$fileCount fichiers", fontSize = 11.sp, color = Color(0xFF6B7280))
         }
 
         Spacer(Modifier.height(6.dp))
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Toolbar horizontal scrollable
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SmallAction("Fichiers") { panel = if (panel == 1) 0 else 1; filesTick++ }
+            SmallAction("Aperçu / Run") { showPreviewPick = true }
             SmallAction("Importer") { importLauncher.launch(arrayOf("*/*")) }
             SmallAction("Templates") { showTemplates = true }
-            SmallAction("Aperçu HTML") { showPreviewPick = true }
-            SmallAction("ZIP") { exportZipNow() }
+            SmallAction("ZIP") { scope.launch { val res = withContext(Dispatchers.IO) { tools.execute("export_zip", org.json.JSONObject()) }; Toast.makeText(context, res.take(100), Toast.LENGTH_SHORT).show(); refreshStatus(); filesTick++ } }
             SmallAction(if (planMode) "Plan: ON" else "Plan: OFF", active = planMode) { planMode = !planMode }
-        }
-
-        if (!termuxOk || !storageOk) {
-            Spacer(Modifier.height(8.dp))
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFFEF3C7), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp)) {
-                    Text("Configuration requise: Termux (F-Droid) + \"Allow external apps\" + stockage complet.", fontSize = 12.sp, color = Color(0xFF78350F))
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = {
-                            val intent = context.packageManager.getLaunchIntentForPackage("com.termux")
-                            if (intent != null) context.startActivity(intent)
-                            else context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
-                        }) { Text("Ouvrir Termux") }
-                        TextButton(onClick = { refreshStatus() }) { Text("Rafraîchir") }
-                    }
-                }
-            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -276,7 +229,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                             Text(
                                 "• Crée un jeu Snake complet en HTML5 avec score et restart, teste-le et corrige les erreurs.\n" +
                                     "• Importe des fichiers puis demande-moi de les modifier.\n" +
-                                    "• Crée une calculatrice Python testée avec plusieurs cas.\n" +
+                                    "• Utilise l'onglet Fichiers pour prévisualiser une app HTML.\n" +
                                     "• Active Plan pour obtenir un plan avant exécution.",
                                 fontSize = 12.sp, color = Color(0xFF6B7280)
                             )
@@ -289,9 +242,21 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                         }
                     }
                 }
-                1 -> SessionsPanel(history, sessions, sessionsTick, { sessionsTick++ }, { openSession(it) }, { panel = 0 })
-                2 -> HealthPanel(health, healthTick, { healthTick++ }, { panel = 0 }, repo, engine, scope)
-                3 -> KeysPanel(keys, keysTick, context, uriHandler, repo, engine, scope, { keysTick++ }, { showAddKeyDialog = true }, { testingKeyId = it }, testingKeyId, { panel = 0 })
+                1 -> WorkspaceFilesPanel(workspaceFiles, ws, { filesTick++ }, {
+                    previewHtml = it.readText()
+                    previewTitle = it.relativeTo(ws.root).path
+                }) { panel = 0 }
+                2 -> SessionsPanel(history, sessions, sessionsTick, { sessionsTick++ }, { s ->
+                    if (running) return@SessionsPanel
+                    currentSessionId = s.id; goal = s.goal; expanded.clear()
+                    scope.launch {
+                        val loaded = withContext(Dispatchers.IO) { history.loadSession(s.id) }
+                        events.clear(); if (loaded != null) events.addAll(loaded.second)
+                        panel = 0
+                    }
+                }, { panel = 0 })
+                3 -> HealthPanel(health, { healthTick++ }, { panel = 0 }, repo, engine, scope)
+                4 -> KeysPanel(keys, context, uriHandler, repo, engine, scope, { keysTick++ }, { showAddKeyDialog = true }, { panel = 0 })
             }
         }
 
@@ -301,11 +266,9 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
             Button(
                 onClick = {
                     goal = "EXÉCUTE CE PLAN:\n$lastPlan\n\nOBJECTIF INITIAL: ${goal.ifBlank { "voir plan" }}"
-                    lastPlan = ""
-                    startAgent(false)
+                    lastPlan = ""; startAgent(false)
                 },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9))
             ) { Text("Exécuter le plan") }
             Spacer(Modifier.height(6.dp))
@@ -327,7 +290,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                 }
             } else {
                 Button(
-                    enabled = goal.isNotBlank() && termuxOk && storageOk,
+                    enabled = goal.isNotBlank() && storageOk,
                     onClick = { startAgent(planMode) },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5))
@@ -373,7 +336,9 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     }
 
     if (showAddKeyDialog) {
-        AddKeyDialog(repo, uriHandler, onDismiss = { showAddKeyDialog = false }, onAdded = { showAddKeyDialog = false; keysTick++; Toast.makeText(context, "Clé ajoutée", Toast.LENGTH_SHORT).show() })
+        AddKeyDialog(repo, uriHandler, onDismiss = { showAddKeyDialog = false }, onAdded = {
+            showAddKeyDialog = false; keysTick++; Toast.makeText(context, "Clé ajoutée", Toast.LENGTH_SHORT).show()
+        })
     }
 
     if (showTemplates) {
@@ -396,21 +361,18 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     }
 
     if (showPreviewPick) {
-        val files = remember { listHtmlFiles() }
+        val htmlFiles = remember { ws.root.walkTopDown().filter { it.isFile && it.extension.equals("html", true) && !it.relativeTo(ws.root).path.startsWith(".snapshots") }.take(50).toList() }
         AlertDialog(
             onDismissRequest = { showPreviewPick = false },
-            title = { Text("Aperçu HTML") },
+            title = { Text("Aperçu / Run HTML") },
             text = {
-                if (files.isEmpty()) Text("Aucun fichier .html dans le workspace.")
+                if (htmlFiles.isEmpty()) Text("Aucun fichier .html dans le workspace. Demandez à l'agent d'en créer un.")
                 else LazyColumn(Modifier.height(320.dp)) {
-                    items(files) { f ->
-                        val rel = f.relativeTo(tools.workspace).path
+                    items(htmlFiles) { f ->
+                        val rel = f.relativeTo(ws.root).path
                         Row(Modifier.fillMaxWidth().clickable {
-                            previewHtml = try { f.readText() } catch (_: Exception) { null }
-                            showPreviewPick = false
-                        }.padding(vertical = 8.dp)) {
-                            Text(rel, fontSize = 13.sp)
-                        }
+                            previewHtml = f.readText(); previewTitle = rel; showPreviewPick = false
+                        }.padding(vertical = 8.dp)) { Text(rel, fontSize = 13.sp) }
                         HorizontalDivider(color = Color(0xFFF3F4F6))
                     }
                 }
@@ -421,16 +383,62 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
 
     previewHtml?.let { html ->
         Dialog(onDismissRequest = { previewHtml = null }) {
-            Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(520.dp)) {
+            Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(560.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Aperçu HTML", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(previewTitle.ifBlank { "Aperçu HTML" }, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = {
+                            val rel = previewTitle
+                            previewHtml = null
+                            goal = "Corrige et améliore $rel : teste avec run_verify kind=html puis html_run, corrige toutes les erreurs JS/HTML."
+                            panel = 0
+                        }) { Text("Corriger via Agent") }
                         TextButton(onClick = { previewHtml = null }) { Text("Fermer") }
                     }
                     AndroidView(
-                        factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = true; loadDataWithBaseURL(null, html, "text/html", "utf-8", null) } },
+                        factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; loadDataWithBaseURL("https://local.app/", html, "text/html", "utf-8", null) } },
                         modifier = Modifier.fillMaxWidth().weight(1f)
                     )
+                }
+            }
+        }
+    }
+}
+
+private fun withContextSyncList(root: File): List<File> {
+    return root.walkTopDown()
+        .filter { it.isFile && !it.relativeTo(root).path.startsWith(".snapshots") }
+        .sortedBy { it.relativeTo(root).path }
+        .take(200)
+        .toList()
+}
+
+@Composable
+private fun WorkspaceFilesPanel(files: List<File>, ws: LocalWorkspace, onRefresh: () -> Unit, onOpen: (File) -> Unit, onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) }
+            Text("Fichiers du projet (${files.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = onRefresh) { Text("Rafraîchir") }
+        }
+        if (files.isEmpty()) {
+            Text("Workspace vide. Demandez à l'agent de créer une application ou un jeu.", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(12.dp))
+        } else {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(files, key = { it.absolutePath }) { f ->
+                    val rel = f.relativeTo(ws.root).path
+                    val isHtml = f.extension.equals("html", true)
+                    Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF9FAFB), modifier = Modifier.fillMaxWidth().clickable { if (isHtml) onOpen(f) }) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (isHtml) Icons.Default.PlayArrow else Icons.Default.Description, null, tint = if (isHtml) Color(0xFF10B981) else Color(0xFF6B7280))
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(rel, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${f.length()} octets", fontSize = 11.sp, color = Color(0xFF6B7280))
+                            }
+                            if (isHtml) Text("Ouvrir ▶", fontSize = 11.sp, color = Color(0xFF4F46E5), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         }
@@ -446,29 +454,22 @@ private fun SessionsPanel(history: AgentHistory, sessions: List<AgentSession>, t
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) }
             Text("Historique des sessions", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
         }
-        if (sessions.isEmpty()) {
-            Text("Aucune session enregistrée.", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(12.dp))
-        } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(sessions, key = { it.id }) { s ->
-                    Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF9FAFB), modifier = Modifier.fillMaxWidth().clickable { onOpen(s) }) {
-                        Column(Modifier.padding(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(s.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(s.status.uppercase(), fontSize = 10.sp, color = when (s.status) {
-                                    "done" -> Color(0xFF10B981); "error" -> Color(0xFFDC2626); "cancelled" -> Color(0xFFF59E0B); "plan" -> Color(0xFF0EA5E9); else -> Color(0xFF4B5563)
-                                })
-                            }
-                            Text("${formatDate(s.updatedAt)} · ${s.eventCount} étapes · modèle ${s.modelId}", fontSize = 11.sp, color = Color(0xFF6B7280))
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { onOpen(s) }) { Text("Ouvrir") }
-                                TextButton(onClick = {
-                                    clipboard.setText(AnnotatedString(history.exportSession(s.id)))
-                                    Toast.makeText(context, "Session copiée", Toast.LENGTH_SHORT).show()
-                                }) { Text("Copier") }
-                                TextButton(onClick = { history.deleteSession(s.id); onRefresh() }) { Text("Supprimer", color = Color(0xFFDC2626)) }
-                            }
+        if (sessions.isEmpty()) Text("Aucune session enregistrée.", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(12.dp))
+        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(sessions, key = { it.id }) { s ->
+                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF9FAFB), modifier = Modifier.fillMaxWidth().clickable { onOpen(s) }) {
+                    Column(Modifier.padding(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(s.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.status.uppercase(), fontSize = 10.sp, color = when (s.status) {
+                                "done" -> Color(0xFF10B981); "error" -> Color(0xFFDC2626); "cancelled" -> Color(0xFFF59E0B); else -> Color(0xFF4B5563)
+                            })
+                        }
+                        Text("${formatDate(s.updatedAt)} · ${s.eventCount} étapes", fontSize = 11.sp, color = Color(0xFF6B7280))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { onOpen(s) }) { Text("Ouvrir") }
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(history.exportSession(s.id))); Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show() }) { Text("Copier") }
+                            TextButton(onClick = { history.deleteSession(s.id); onRefresh() }) { Text("Supprimer", color = Color(0xFFDC2626)) }
                         }
                     }
                 }
@@ -478,7 +479,7 @@ private fun SessionsPanel(history: AgentHistory, sessions: List<AgentSession>, t
 }
 
 @Composable
-private fun HealthPanel(health: List<ProviderHealth>, tick: Int, onRefresh: () -> Unit, onBack: () -> Unit, repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope) {
+private fun HealthPanel(health: List<ProviderHealth>, onRefresh: () -> Unit, onBack: () -> Unit, repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope) {
     var testing by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -494,15 +495,12 @@ private fun HealthPanel(health: List<ProviderHealth>, tick: Int, onRefresh: () -
                             Text(h.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
                             if (h.cooldownRemainingSec > 0) Text("cooldown ${h.cooldownRemainingSec}s", fontSize = 11.sp, color = Color(0xFFDC2626))
                         }
-                        Text("req ${h.requests} · ok ${h.successes} · ko ${h.failures} · ~${h.tokens} tok · moy ${h.avgLatencyMs} ms", fontSize = 11.sp, color = Color(0xFF6B7280))
-                        if (h.lastError.isNotBlank()) Text("dernière erreur: ${h.lastError.take(120)}", fontSize = 10.sp, color = Color(0xFFDC2626))
-                        Row { TextButton(enabled = testing != h.providerId, onClick = {
+                        Text("req ${h.requests} · ok ${h.successes} · ko ${h.failures} · ~${h.tokens} tok", fontSize = 11.sp, color = Color(0xFF6B7280))
+                        if (h.lastError.isNotBlank()) Text("erreur: ${h.lastError.take(100)}", fontSize = 10.sp, color = Color(0xFFDC2626))
+                        TextButton(enabled = testing != h.providerId, onClick = {
                             testing = h.providerId
-                            scope.launch {
-                                withContext(Dispatchers.IO) { engine.testProvider(h.providerId) }
-                                testing = null; onRefresh()
-                            }
-                        }) { Text(if (testing == h.providerId) "Test..." else "Tester") } }
+                            scope.launch { withContext(Dispatchers.IO) { engine.testProvider(h.providerId) }; testing = null; onRefresh() }
+                        }) { Text(if (testing == h.providerId) "Test..." else "Tester") }
                     }
                 }
             }
@@ -512,87 +510,42 @@ private fun HealthPanel(health: List<ProviderHealth>, tick: Int, onRefresh: () -
 
 @Composable
 private fun KeysPanel(
-    keys: List<ApiKeyEntry>,
-    tick: Int,
-    context: Context,
-    uriHandler: androidx.compose.ui.platform.UriHandler,
-    repo: ProviderRepository,
-    engine: FailoverEngine,
-    scope: kotlinx.coroutines.CoroutineScope,
-    onRefresh: () -> Unit,
-    onAddKey: () -> Unit,
-    onTesting: (String?) -> Unit,
-    testingKeyId: String?,
-    onBack: () -> Unit
+    keys: List<ApiKeyEntry>, context: Context, uriHandler: androidx.compose.ui.platform.UriHandler,
+    repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope,
+    onRefresh: () -> Unit, onAddKey: () -> Unit, onBack: () -> Unit
 ) {
+    var testingId by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) }
             Text("Mes clés (${keys.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-            Button(onClick = onAddKey, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF111827))) {
-                Text("+ Ajouter", fontSize = 13.sp)
-            }
+            Button(onClick = onAddKey, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF111827))) { Text("+ Ajouter", fontSize = 13.sp) }
         }
-        if (keys.isEmpty()) {
-            Text("Aucune clé. Appuyez sur + Ajouter pour ajouter une clé (Google AI Studio, Groq, OpenRouter, etc.).", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(12.dp))
-        } else {
-            val grouped = keys.groupBy { it.providerId }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                grouped.forEach { (pid, list) ->
-                    item(key = "h_$pid") {
-                        val p = DefaultProviders.find(pid)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) {
-                            Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).background(Color(p?.color ?: 0xFF6B7280)), contentAlignment = Alignment.Center) {
+        if (keys.isEmpty()) Text("Aucune clé. Ajoutez Google AI Studio, Groq, OpenRouter, etc.", fontSize = 13.sp, color = Color(0xFF6B7280), modifier = Modifier.padding(12.dp))
+        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(keys, key = { it.id }) { k ->
+                val cd = repo.cooldownRemainingSec(k.id)
+                val p = DefaultProviders.find(k.providerId)
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF9FAFB), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(p?.color ?: 0xFF6B7280)), contentAlignment = Alignment.Center) {
                                 Text(p?.badge ?: "?", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             Spacer(Modifier.width(8.dp))
-                            Text(p?.name ?: pid, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            Text("${list.size} clé(s)", fontSize = 11.sp, color = Color(0xFF6B7280))
+                            Text("${p?.name ?: k.providerId} · ${k.label}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (cd > 0) "CD ${cd}s" else k.status.ifBlank { if (k.enabled) "OK" else "OFF" }, fontSize = 11.sp, color = if (cd > 0) Color(0xFFF59E0B) else Color(0xFF10B981))
                         }
-                    }
-                    items(list, key = { it.id }) { k ->
-                        val cd = repo.cooldownRemainingSec(k.id)
-                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF9FAFB), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(k.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        when {
-                                            cd > 0 -> "cooldown ${cd}s"
-                                            k.status.isNotBlank() -> k.status
-                                            else -> if (k.enabled) "activée" else "désactivée"
-                                        },
-                                        fontSize = 11.sp,
-                                        color = when {
-                                            cd > 0 -> Color(0xFFF59E0B)
-                                            k.status == "SAINE" -> Color(0xFF10B981)
-                                            k.status == "ERREUR" -> Color(0xFFDC2626)
-                                            else -> Color(0xFF6B7280)
-                                        }
-                                    )
-                                }
-                                Text("${repo.maskKey(k.key)} · req ${k.requests} · ok ${k.successes} · ko ${k.failures} · ~${k.tokens} tok" + if (k.testedAt.isNotBlank()) " · testée ${k.testedAt}" else "", fontSize = 11.sp, color = Color(0xFF6B7280))
-                                Spacer(Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(enabled = testingKeyId != k.id, onClick = {
-                                        onTesting(k.id)
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { engine.testKeyById(k.id) }
-                                            onTesting(null); onRefresh()
-                                        }
-                                    }) { Text(if (testingKeyId == k.id) "Test..." else "Tester", fontSize = 12.sp) }
-                                    TextButton(onClick = { repo.setKeyEnabled(k.id, !k.enabled); onRefresh() }) {
-                                        Text(if (k.enabled) "Désactiver" else "Activer", fontSize = 12.sp)
-                                    }
-                                    TextButton(onClick = { repo.deleteKey(k.id); onRefresh() }) {
-                                        Text("Supprimer", color = Color(0xFFDC2626), fontSize = 12.sp)
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    if (cd > 0) {
-                                        TextButton(onClick = { repo.resetKeyCooldown(k.id); onRefresh() }) { Text("Reset CD", fontSize = 11.sp) }
-                                    }
-                                }
-                            }
+                        Text("${repo.maskKey(k.key)} · req ${k.requests} · ok ${k.successes} · ko ${k.failures}", fontSize = 11.sp, color = Color(0xFF6B7280))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(enabled = testingId != k.id, onClick = {
+                                testingId = k.id
+                                scope.launch { withContext(Dispatchers.IO) { engine.testKeyById(k.id) }; testingId = null; onRefresh() }
+                            }) { Text(if (testingId == k.id) "Test..." else "Tester", fontSize = 12.sp) }
+                            TextButton(onClick = { repo.setKeyEnabled(k.id, !k.enabled); onRefresh() }) { Text(if (k.enabled) "Désactiver" else "Activer", fontSize = 12.sp) }
+                            TextButton(onClick = { repo.deleteKey(k.id); onRefresh() }) { Text("Suppr", color = Color(0xFFDC2626), fontSize = 12.sp) }
+                            Spacer(Modifier.weight(1f))
+                            if (cd > 0) TextButton(onClick = { repo.resetKeyCooldown(k.id); onRefresh() }) { Text("Reset CD", fontSize = 11.sp) }
                         }
                     }
                 }
@@ -651,23 +604,15 @@ private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.
                     }
                     Spacer(Modifier.height(10.dp))
                     if (p.freeKeyUrl.isNotBlank()) {
-                        Text("Obtenir une clé gratuite :", fontSize = 12.sp, color = Color(0xFF4B5563))
-                        Text(
-                            text = p.freeKeyUrl,
-                            color = Color(0xFF2563EB),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            modifier = Modifier.clickable { uriHandler.openUri(p.freeKeyUrl) }
-                        )
+                        Text("Lien pour obtenir la clé :", fontSize = 12.sp, color = Color(0xFF4B5563))
+                        Text(p.freeKeyUrl, color = Color(0xFF2563EB), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.clickable { uriHandler.openUri(p.freeKeyUrl) })
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(onClick = { uriHandler.openUri(p.freeKeyUrl) }, shape = RoundedCornerShape(10.dp)) {
-                            Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Ouvrir dans le navigateur", fontSize = 13.sp)
+                            Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Ouvrir dans le navigateur", fontSize = 13.sp)
                         }
                         Spacer(Modifier.height(10.dp))
                     }
-                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Clé API", fontSize = 12.sp) }, placeholder = { Text(if (p.id == "google_ai") "AIza..." else "Collez votre clé") }, modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Clé API", fontSize = 12.sp) }, placeholder = { Text(if (p.id == "google_ai") "AIza..." else "Collez votre clé") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Libellé (ex: perso, boulot)", fontSize = 12.sp) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 }
@@ -675,13 +620,10 @@ private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.
         },
         confirmButton = {
             if (selected != null) {
-                Button(
-                    enabled = apiKey.isNotBlank(),
-                    onClick = {
-                        repo.addKey(selected!!.id, apiKey.trim(), label.trim().ifBlank { "Clé ${selected!!.name}" })
-                        onAdded()
-                    }
-                ) { Text("Ajouter la clé") }
+                Button(enabled = apiKey.isNotBlank(), onClick = {
+                    repo.addKey(selected!!.id, apiKey.trim(), label.trim().ifBlank { "Clé ${selected!!.name}" })
+                    onAdded()
+                }) { Text("Ajouter la clé") }
             }
         },
         dismissButton = {
@@ -695,18 +637,8 @@ private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.
 
 @Composable
 private fun SmallAction(label: String, active: Boolean = false, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (active) Color(0xFF4F46E5) else Color(0xFFF3F4F6),
-        modifier = Modifier.clickable { onClick() }
-    ) {
-        Text(
-            label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (active) Color.White else Color(0xFF111827),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-        )
+    Surface(shape = RoundedCornerShape(50), color = if (active) Color(0xFF4F46E5) else Color(0xFFF3F4F6), modifier = Modifier.clickable { onClick() }) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else Color(0xFF111827), modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), maxLines = 1)
     }
 }
 
