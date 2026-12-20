@@ -438,7 +438,12 @@ private fun MainChatView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text("Recherche du meilleur modèle disponible...", fontSize = 13.sp, color = Color(0xFF6B7280))
+                            Text(
+    if (selectedModelId == "auto") "Recherche du meilleur modèle disponible..."
+    else "Appel de $selectedLabel...",
+    fontSize = 13.sp,
+    color = Color(0xFF6B7280)
+)
                         }
                     }
                 }
