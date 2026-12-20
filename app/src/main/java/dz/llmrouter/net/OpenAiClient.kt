@@ -24,6 +24,14 @@ class OpenAiClient {
         }
     }
 
+    private fun buildModelsUrl(baseUrl: String): String {
+        val trimmed = baseUrl.trimEnd('/')
+        return when {
+            trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions") + "/models"
+            else -> "$trimmed/models"
+        }
+    }
+
     fun chatCompletion(
         baseUrl: String,
         apiKey: String?,
@@ -83,15 +91,71 @@ class OpenAiClient {
         }
     }
 
+    fun fetchModels(baseUrl: String, apiKey: String?): Result<List<String>> {
+        if (baseUrl.isBlank()) return Result.failure(IOException("URL de base manquante"))
+        val trimmed = baseUrl.trimEnd('/')
+
+        // Cas particuliers sans /models OpenAI standard
+        if (trimmed.contains("pollinations.ai")) {
+            return Result.success(listOf("openai", "openai-fast", "mistral", "deepseek", "qwen-coder", "llama"))
+        }
+        if (trimmed.contains("aihorde.net")) {
+            return Result.success(listOf("google/gemma-3-27b-it", "google/gemma-3-12b-it", "google/gemma-3-4b-it", "meta-llama/Llama-3.2-3B-Instruct"))
+        }
+
+        val url = buildModelsUrl(trimmed)
+        val builder = Request.Builder().url(url).get()
+        if (!apiKey.isNullOrBlank()) {
+            builder.addHeader("Authorization", "Bearer $apiKey")
+        }
+        builder.addHeader("HTTP-Referer", "https://github.com/fazilbenyelles/tape-DzLLMRouter")
+        builder.addHeader("X-Title", "FazilBnLLMAPI")
+
+        return try {
+            client.newCall(builder.build()).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) {
+                    return Result.failure(IOException("HTTP ${resp.code}: ${text.take(120)}"))
+                }
+                val out = mutableListOf<String>()
+                val t = text.trim()
+                if (t.startsWith("[")) {
+                    val arr = JSONArray(t)
+                    for (i in 0 until arr.length()) {
+                        val item = arr.opt(i)
+                        when (item) {
+                            is String -> if (item.isNotBlank()) out.add(item)
+                            is JSONObject -> {
+                                val id = item.optString("id", item.optString("name", ""))
+                                if (id.isNotBlank()) out.add(id)
+                            }
+                        }
+                    }
+                } else {
+                    val obj = JSONObject(t)
+                    val data = obj.optJSONArray("data")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val item = data.optJSONObject(i)
+                            val id = item?.optString("id", "") ?: ""
+                            if (id.isNotBlank()) out.add(id)
+                        }
+                    }
+                }
+                Result.success(out.distinct())
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun testConnection(baseUrl: String, apiKey: String?): Result<String> {
         if (baseUrl.isBlank()) return Result.failure(IOException("URL manquante"))
         val trimmed = baseUrl.trimEnd('/')
         if (trimmed.contains("pollinations.ai")) {
             return chatCompletion(trimmed, null, "openai", listOf("user" to "ping"), maxTokens = 8)
         }
-        val modelsUrl = if (trimmed.endsWith("/chat/completions")) {
-            trimmed.removeSuffix("/chat/completions") + "/models"
-        } else "$trimmed/models"
+        val modelsUrl = buildModelsUrl(trimmed)
         val builder = Request.Builder().url(modelsUrl).get()
         if (!apiKey.isNullOrBlank()) builder.addHeader("Authorization", "Bearer $apiKey")
         return try {
