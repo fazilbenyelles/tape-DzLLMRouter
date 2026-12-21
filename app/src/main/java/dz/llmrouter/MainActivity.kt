@@ -51,12 +51,12 @@ class MainActivity : ComponentActivity() {
                     var tab by remember { mutableStateOf(0) }
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f)) {
-                            if (tab == 0) DzApp(repo = repo, engine = engine)
-                            else AgentScreen(repo = repo, engine = engine)
+                            if (tab == 0) AgentScreen(repo = repo, engine = engine)
+                            else DzApp(repo = repo, engine = engine)
                         }
                         NavigationBar {
-                            NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Chat, "Chat") }, label = { Text("Chat") })
-                            NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Build, "Agent") }, label = { Text("Agent") })
+                            NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Build, "Studio") }, label = { Text("Studio") })
+                            NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Chat, "Router") }, label = { Text("Router / Chat") })
                         }
                     }
                 }
@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
             val prev = prefs.getString("pending_imports", "") ?: ""
             val newVal = (prev.split("|").filter { it.isNotBlank() } + names).joinToString("|")
             prefs.edit().putString("pending_imports", newVal).apply()
-            Toast.makeText(this, "${names.size} fichier(s) importé(s) dans le workspace interne", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "${names.size} fichier(s) importé(s) dans imports/", Toast.LENGTH_SHORT).show()
         }
     }
 
