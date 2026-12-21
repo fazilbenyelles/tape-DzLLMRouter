@@ -96,11 +96,12 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
 
     val ws = remember { LocalWorkspace(context) }
     val jsRunner = remember { InternalJsRunner(context) }
-    val tools = remember { ToolExecutor(context, ws, jsRunner) }
+    val toolLib = remember { ToolLibrary(context) }
+    val tools = remember { ToolExecutor(context, ws, jsRunner, toolLib) }
     val history = remember { AgentHistory(context) }
-    val agent = remember { AgentEngine(repo, engine, tools, history) }
+    val agent = remember { AgentEngine(repo, engine, tools, history, toolLib) }
 
-    var panel by remember { mutableStateOf(0) } // 0 chat, 1 fichiers, 2 sessions, 3 santé, 4 clés
+    var panel by remember { mutableStateOf(0) } // 0 chat, 1 fichiers, 2 sessions, 3 santé, 4 clés, 5 forge
     var storageOk by remember { mutableStateOf(false) }
     var fileCount by remember { mutableStateOf(0) }
     var selectedModelId by remember { mutableStateOf(repo.getSelectedModelId()) }
@@ -128,14 +129,12 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    fun toUiAttachment(file: File): UiAttachment {
-        return UiAttachment(
-            name = file.name,
-            path = file.absolutePath,
-            kind = ws.mediaKind(file),
-            mime = ws.mimeFor(file)
-        )
-    }
+    fun toUiAttachment(file: File): UiAttachment = UiAttachment(
+        name = file.name,
+        path = file.absolutePath,
+        kind = ws.mediaKind(file),
+        mime = ws.mimeFor(file)
+    )
 
     fun refreshStatus() {
         storageOk = ws.isReady()
@@ -253,7 +252,9 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                 ) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         val label = if (selectedModelId == "auto") "Auto · Vision/Code"
-                        else DefaultModels.find(selectedModelId)?.displayName ?: DefaultModels.parseDynamicId(selectedModelId)?.second ?: "Auto"
+                        else DefaultModels.find(selectedModelId)?.displayName
+                            ?: DefaultModels.parseDynamicId(selectedModelId)?.second
+                            ?: "Auto"
                         Box(Modifier.size(7.dp).clip(CircleShape).background(if (storageOk) ClaudeSuccess else ClaudeWarn))
                         Spacer(Modifier.width(6.dp))
                         Text(label, fontSize = 12.sp, color = ClaudeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
@@ -262,10 +263,21 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { panel = if (panel == 2) 0 else 2; sessionsTick++ }) { Icon(Icons.Default.History, "Historique", tint = ClaudeMuted) }
-                IconButton(onClick = { panel = if (panel == 1) 0 else 1; filesTick++ }) { Icon(Icons.Default.Folder, "Fichiers", tint = ClaudeMuted) }
-                IconButton(onClick = { panel = if (panel == 4) 0 else 4; keysTick++ }) { Icon(Icons.Default.Key, "Clés", tint = ClaudeMuted) }
-                IconButton(onClick = { newSession() }) { Icon(Icons.Default.Add, "Nouveau", tint = ClaudeText) }
+                IconButton(onClick = { panel = if (panel == 2) 0 else 2; sessionsTick++ }) {
+                    Icon(Icons.Default.History, "Historique", tint = ClaudeMuted)
+                }
+                IconButton(onClick = { panel = if (panel == 5) 0 else 5 }) {
+                    Icon(Icons.Default.Build, "Forge", tint = ClaudeMuted)
+                }
+                IconButton(onClick = { panel = if (panel == 1) 0 else 1; filesTick++ }) {
+                    Icon(Icons.Default.Folder, "Fichiers", tint = ClaudeMuted)
+                }
+                IconButton(onClick = { panel = if (panel == 4) 0 else 4; keysTick++ }) {
+                    Icon(Icons.Default.Key, "Clés", tint = ClaudeMuted)
+                }
+                IconButton(onClick = { newSession() }) {
+                    Icon(Icons.Default.Add, "Nouveau", tint = ClaudeText)
+                }
             }
 
             // Body
@@ -347,6 +359,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                     }, { panel = 0 })
                     3 -> HealthPanel(health, { healthTick++ }, { panel = 0 }, repo, engine, scope)
                     4 -> KeysPanel(keys, context, uriHandler, repo, engine, scope, { keysTick++ }, { showAddKeyDialog = true }, { panel = 0 })
+                    5 -> ForgePanel(toolLib, onBack = { panel = 0 })
                 }
             }
 
@@ -508,7 +521,8 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
             val filtered = remember(q) {
                 val auto = AiModel("auto", "Auto · Vision/Code", "auto", "auto", "Auto", emptyList(), "auto")
                 val base = listOf(auto) + catalog
-                if (q.isBlank()) base else base.filter { it.displayName.contains(q, true) || it.providerId.contains(q, true) || it.tier.contains(q, true) }
+                if (q.isBlank()) base
+                else base.filter { it.displayName.contains(q, true) || it.providerId.contains(q, true) || it.tier.contains(q, true) }
             }
             AlertDialog(
                 onDismissRequest = { showModelDialog = false },
@@ -524,7 +538,11 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(if (m.id == "auto") "Auto · Vision/Code" else m.displayName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                        Text(if (m.id == "auto") "Détecte image/vidéo → modèle Vision, sinon meilleur modèle Code/Gratuit" else "${m.providerId} · ${m.tier}", fontSize = 11.sp, color = ClaudeMuted)
+                                        Text(
+                                            if (m.id == "auto") "Détecte image/vidéo → modèle Vision, sinon meilleur modèle Code/Gratuit"
+                                            else "${m.providerId} · ${m.tier}",
+                                            fontSize = 11.sp, color = ClaudeMuted
+                                        )
                                     }
                                     if (selectedModelId == m.id) Icon(Icons.Default.CheckCircle, null, tint = ClaudeSuccess)
                                 }
@@ -644,7 +662,10 @@ private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () 
                 Column(Modifier.padding(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val isErr = event.content.contains("ERREUR", true) || event.content.contains("KO", true) || event.content.contains("RUNTIME_ERRORS", true)
-                        Icon(if (isErr) Icons.Default.Warning else Icons.Default.CheckCircle, null, tint = if (isErr) ClaudeError else ClaudeSuccess, modifier = Modifier.size(16.dp))
+                        Icon(
+                            if (isErr) Icons.Default.Warning else Icons.Default.CheckCircle,
+                            null, tint = if (isErr) ClaudeError else ClaudeSuccess, modifier = Modifier.size(16.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
                         Text(event.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ClaudeText, modifier = Modifier.weight(1f))
                         if (!event.meta.isNullOrBlank()) Text(event.meta, fontSize = 10.sp, color = ClaudeMuted)
@@ -653,7 +674,12 @@ private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () 
                     }
                     Spacer(Modifier.height(6.dp))
                     val show = if (expanded) event.content else event.content.take(240) + if (event.content.length > 240) "\n…" else ""
-                    Text(show, fontSize = 12.sp, color = if (event.content.contains("ERREUR", true)) ClaudeError else ClaudeText, fontFamily = FontFamily.Monospace)
+                    Text(
+                        show,
+                        fontSize = 12.sp,
+                        color = if (event.content.contains("ERREUR", true)) ClaudeError else ClaudeText,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
         }
@@ -693,7 +719,13 @@ private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () 
 }
 
 @Composable
-private fun WorkspaceFilesPanel(files: List<File>, ws: LocalWorkspace, onRefresh: () -> Unit, onOpen: (File) -> Unit, onBack: () -> Unit) {
+private fun WorkspaceFilesPanel(
+    files: List<File>,
+    ws: LocalWorkspace,
+    onRefresh: () -> Unit,
+    onOpen: (File) -> Unit,
+    onBack: () -> Unit
+) {
     Column(Modifier.fillMaxSize().background(ClaudeBg)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
@@ -739,7 +771,12 @@ private fun WorkspaceFilesPanel(files: List<File>, ws: LocalWorkspace, onRefresh
 }
 
 @Composable
-private fun PreviewDialog(file: File, ws: LocalWorkspace, onDismiss: () -> Unit, onAskFix: (String) -> Unit) {
+private fun PreviewDialog(
+    file: File,
+    ws: LocalWorkspace,
+    onDismiss: () -> Unit,
+    onAskFix: (String) -> Unit
+) {
     val rel = try { file.relativeTo(ws.root).path } catch (_: Exception) { file.name }
     val kind = ws.mediaKind(file)
     Dialog(onDismissRequest = onDismiss) {
@@ -790,7 +827,14 @@ private fun PreviewDialog(file: File, ws: LocalWorkspace, onDismiss: () -> Unit,
 }
 
 @Composable
-private fun SessionsPanel(history: AgentHistory, sessions: List<AgentSession>, tick: Int, onRefresh: () -> Unit, onOpen: (AgentSession) -> Unit, onBack: () -> Unit) {
+private fun SessionsPanel(
+    history: AgentHistory,
+    sessions: List<AgentSession>,
+    tick: Int,
+    onRefresh: () -> Unit,
+    onOpen: (AgentSession) -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxSize().background(ClaudeBg)) {
@@ -812,9 +856,16 @@ private fun SessionsPanel(history: AgentHistory, sessions: List<AgentSession>, t
                         Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(s.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = ClaudeText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(s.status.uppercase(), fontSize = 10.sp, color = when (s.status) {
-                                    "done" -> ClaudeSuccess; "error" -> ClaudeError; "cancelled" -> ClaudeWarn; else -> ClaudeMuted
-                                })
+                                Text(
+                                    s.status.uppercase(),
+                                    fontSize = 10.sp,
+                                    color = when (s.status) {
+                                        "done" -> ClaudeSuccess
+                                        "error" -> ClaudeError
+                                        "cancelled" -> ClaudeWarn
+                                        else -> ClaudeMuted
+                                    }
+                                )
                             }
                             Text("${formatClaudeDate(s.updatedAt)} · ${s.eventCount} étapes", fontSize = 11.sp, color = ClaudeMuted)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -831,7 +882,14 @@ private fun SessionsPanel(history: AgentHistory, sessions: List<AgentSession>, t
 }
 
 @Composable
-private fun HealthPanel(health: List<ProviderHealth>, onRefresh: () -> Unit, onBack: () -> Unit, repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope) {
+private fun HealthPanel(
+    health: List<ProviderHealth>,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit,
+    repo: ProviderRepository,
+    engine: FailoverEngine,
+    scope: kotlinx.coroutines.CoroutineScope
+) {
     var testing by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().background(ClaudeBg)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -862,9 +920,15 @@ private fun HealthPanel(health: List<ProviderHealth>, onRefresh: () -> Unit, onB
 
 @Composable
 private fun KeysPanel(
-    keys: List<ApiKeyEntry>, context: Context, uriHandler: androidx.compose.ui.platform.UriHandler,
-    repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope,
-    onRefresh: () -> Unit, onAddKey: () -> Unit, onBack: () -> Unit
+    keys: List<ApiKeyEntry>,
+    context: Context,
+    uriHandler: androidx.compose.ui.platform.UriHandler,
+    repo: ProviderRepository,
+    engine: FailoverEngine,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onRefresh: () -> Unit,
+    onAddKey: () -> Unit,
+    onBack: () -> Unit
 ) {
     var testingId by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().background(ClaudeBg)) {
@@ -918,7 +982,12 @@ private fun KeysPanel(
 }
 
 @Composable
-private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.ui.platform.UriHandler, onDismiss: () -> Unit, onAdded: () -> Unit) {
+private fun AddKeyDialog(
+    repo: ProviderRepository,
+    uriHandler: androidx.compose.ui.platform.UriHandler,
+    onDismiss: () -> Unit,
+    onAdded: () -> Unit
+) {
     var q by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Provider?>(null) }
     var apiKey by remember { mutableStateOf("") }
@@ -940,7 +1009,12 @@ private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.
                     LazyColumn(Modifier.height(360.dp)) {
                         items(filtered) { p ->
                             val count = repo.listKeys(p.id).size
-                            Row(Modifier.fillMaxWidth().clickable { selected = p; apiKey = ""; label = "Clé ${p.name}" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    selected = p; apiKey = ""; label = "Clé ${p.name}"
+                                }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(p.color)), contentAlignment = Alignment.Center) {
                                     Text(p.badge, color = Color.White, fontWeight = FontWeight.Bold)
                                 }
@@ -968,16 +1042,37 @@ private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.
                     Spacer(Modifier.height(10.dp))
                     if (p.freeKeyUrl.isNotBlank()) {
                         Text("Lien pour obtenir la clé :", fontSize = 12.sp, color = ClaudeMuted)
-                        Text(p.freeKeyUrl, color = ClaudeAccent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.clickable { uriHandler.openUri(p.freeKeyUrl) })
+                        Text(
+                            p.freeKeyUrl,
+                            color = ClaudeAccent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clickable { uriHandler.openUri(p.freeKeyUrl) }
+                        )
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(onClick = { uriHandler.openUri(p.freeKeyUrl) }, shape = RoundedCornerShape(10.dp)) {
-                            Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Ouvrir dans le navigateur", fontSize = 13.sp)
+                            Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Ouvrir dans le navigateur", fontSize = 13.sp)
                         }
                         Spacer(Modifier.height(10.dp))
                     }
-                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Clé API", fontSize = 12.sp) }, placeholder = { Text(if (p.id == "google_ai") "AIza…" else "Collez votre clé") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("Clé API", fontSize = 12.sp) },
+                        placeholder = { Text(if (p.id == "google_ai") "AIza…" else "Collez votre clé") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Libellé (ex: perso, boulot)", fontSize = 12.sp) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text("Libellé (ex: perso, boulot)", fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
                 }
             }
         },
