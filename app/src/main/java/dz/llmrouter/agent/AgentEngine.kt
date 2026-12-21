@@ -12,12 +12,22 @@ class AgentEngine(
     private val router: FailoverEngine,
     private val tools: ToolExecutor,
     private val history: AgentHistory,
-    private val toolLib: ToolLibrary
+    private val toolLib: ToolLibrary,
+    private val projectConfig: ProjectConfig,
+    private val confirmTool: suspend (String, JSONObject) -> Boolean = { _, _ -> true }
 ) {
     @Volatile private var cancelRequested = false
 
     private val alwaysAllowed = setOf("engine_status", "list_tools")
-    private val planSafeTools = setOf("engine_status", "list_tools", "list_files", "read_file", "inspect_media", "grep_workspace", "web_fetch", "web_search", "wikipedia_search", "weather", "currency", "now")
+    private val planSafeTools = setOf(
+        "engine_status", "list_tools", "list_files", "read_file", "inspect_media",
+        "grep_workspace", "web_fetch", "web_search", "wikipedia_search", "weather",
+        "currency", "now", "calc", "uuid", "regex_test", "base64", "json_format"
+    )
+    private val destructiveTools = setOf(
+        "write_file", "edit_file", "delete_file", "rename_file", "copy_file",
+        "snapshot_restore", "run_shell"
+    )
 
     fun cancel() { cancelRequested = true }
 
@@ -26,37 +36,46 @@ class AgentEngine(
         return if (planOnly) (base intersect planSafeTools) + alwaysAllowed else base + alwaysAllowed
     }
 
-    private fun buildSystemPrompt(attachments: List<ChatAttachment>): String {
+    private fun buildSystemPrompt(attachments: List<ChatAttachment>, planOnly: Boolean): String {
         val enabled = toolLib.allTools().filter { it.enabled }
         val toolLines = enabled.joinToString("\n") { "- ${it.id} (${it.category}): ${it.description} | args: ${it.paramsHint}" }
         val attInfo = if (attachments.isEmpty()) "" else {
             "\nFICHIERS JOINTS:\n" + attachments.joinToString("\n") { "- ${it.kind.uppercase()}: imports/${java.io.File(it.path).name}" }
         }
+        val modeHint = when {
+            planOnly -> "MODE PLAN: lecture seule, aucune écriture. Analyse et propose un plan structuré."
+            projectConfig.workMode == WorkMode.REVIEW -> "MODE RÉVISER: l'utilisateur valide chaque création/modification/suppression avant exécution."
+            else -> "MODE AUTO: applique les changements librement, arrête-toi seulement devant l'irréversible."
+        }
         return """
 Tu es FazilBnAgent, agent de développement autonome (100% interne Android, sans Termux).
+
+PROJET: ${projectConfig.projectName}
+TYPE: ${projectConfig.projectType.title}
+${projectConfig.projectType.promptHint}
+
+$modeHint
 
 WORKSPACE: ${tools.workspace.absolutePath}
 IMPORTS: imports/ (fichiers/images/vidéos envoyés par l'utilisateur)
 
-OUTILS ACTIVÉS (parmi ${enabled.size}, ${toolLib.allTools().size} au total) :
+OUTILS ACTIVÉS (${enabled.size}/${toolLib.allTools().size}) :
 $toolLines
 
 FORMAT STRICT (obligatoire, sans balises XML) :
 {"tool":"write_file","args":{"path":"snake/index.html","content":"..."}}
 - Un seul outil par étape.
 - Jamais de <tool_call>, jamais de texte avant/après un appel.
-- Après chaque appel, tu reçois "OBSERVATION (tool): ..." et tu continues.
+- Après chaque appel, tu reçois "OBSERVATION (tool): ..." puis tu continues.
 - Quand tout est fini : texte commençant par "TERMINÉ:" + résumé court.
 
 RÈGLES CRÉATION / CORRECTION:
-- Créer un jeu/app HTML5 : write_file "snake/index.html" DIRECT (ne fais PAS list_files sur un dossier inexistant).
-- Puis : run_verify kind="html" path="snake/index.html", puis run_verify kind="html_run" path="snake/index.html".
+- Créer un jeu/app HTML5 : write_file direct (ne fais PAS list_files sur dossier inexistant).
+- Puis : run_verify kind="html", puis run_verify kind="html_run".
 - Si HTML_RUNTIME_ERRORS → corrige avec edit_file → re-teste.
 - Ne termine JAMAIS sans HTML_OK + HTML_RUNTIME_OK.
-- Pour modifier un fichier existant : edit_file (find/replace) plutôt que write_file complet.
-- Pour chercher du code : grep_workspace.
-- Pour lire une doc : web_fetch ou web_search.
-- Pour analyser une image : elle est déjà envoyée au modèle Vision ; utilise inspect_media ou read_file si besoin.
+- Utilise edit_file (find/replace) pour modifier un fichier existant (économise les tokens).
+- Pour tâches complexes (>5 étapes) : snapshot_create d'abord, puis procède par petits pas testés.
 - Chemins relatifs uniquement (ex: "snake/index.html", "imports/photo.jpg").
 - Si l'utilisateur a importé des fichiers : inspecte imports/ avant d'agir.
 $attInfo
@@ -67,7 +86,7 @@ $attInfo
         goalInput: String,
         modelId: String,
         existingSessionId: String?,
-        planOnly: Boolean,
+        planOnly: Boolean = false,
         attachments: List<ChatAttachment> = emptyList(),
         onSession: (AgentSession) -> Unit,
         onStep: (AgentEvent) -> Unit
@@ -89,15 +108,18 @@ $attInfo
         onSession(session)
         withContext(Dispatchers.IO) { history.setStatus(sid, "running") }
 
-        val allowed = allowedFor(planOnly)
+        val effectivePlan = planOnly || projectConfig.workMode == WorkMode.PLAN
+        val reviewMode = projectConfig.workMode == WorkMode.REVIEW && !effectivePlan
+        val allowed = allowedFor(effectivePlan)
+
         val hasVisual = attachments.any { it.kind == "image" || it.kind == "video" }
         val requiredCapability = if (hasVisual) "vision" else null
 
         val goal = goalInput.trim().ifBlank { session.goal }
         val messages = mutableListOf<Pair<String, String>>()
-        messages.add("system" to buildSystemPrompt(attachments))
+        messages.add("system" to buildSystemPrompt(attachments, effectivePlan))
 
-        if (existingEvents.isNotEmpty() && !planOnly) {
+        if (existingEvents.isNotEmpty() && !effectivePlan) {
             for (ev in existingEvents) {
                 when (ev.role) {
                     "assistant" -> messages.add("assistant" to summarizeForReplay(ev.content))
@@ -112,9 +134,10 @@ $attInfo
         }
         trimMessages(messages)
 
-        emit(sid, "system", if (planOnly) "Mode PLAN" else "Objectif", goal, if (hasVisual) "Vision auto-activée" else null, onStep)
+        emit(sid, "system", if (effectivePlan) "Mode PLAN" else "Objectif", goal,
+            if (hasVisual) "Vision auto-activée" else null, onStep)
 
-        val maxSteps = if (planOnly) 6 else 26
+        val maxSteps = if (effectivePlan) 6 else 28
         var sameErrorCount = 0
         var lastErrorSig = ""
         var formatRetries = 0
@@ -125,7 +148,6 @@ $attInfo
                 withContext(Dispatchers.IO) { history.setStatus(sid, "cancelled") }
                 return "Annulé."
             }
-
             val res = withContext(Dispatchers.IO) {
                 router.ask(messages, modelId, 2048, requiredCapability, if (step == 1) attachments else emptyList())
             }
@@ -134,7 +156,6 @@ $attInfo
                 withContext(Dispatchers.IO) { history.setStatus(sid, "error") }
                 return "Erreur: ${res.error}"
             }
-
             val answer = res.answer.trim()
             val meta = buildString {
                 append(res.providerName).append(" · ").append(res.modelName)
@@ -150,26 +171,39 @@ $attInfo
                 if (looksLikeToolAttempt && formatRetries < 2) {
                     formatRetries++
                     messages.add("assistant" to answer.take(800))
-                    messages.add("user" to "FORMAT INVALIDE. Réponds UNIQUEMENT par un objet JSON strict : {\"tool\":\"write_file\",\"args\":{\"path\":\"snake/index.html\",\"content\":\"...\"}} (sans XML).")
+                    messages.add("user" to "FORMAT INVALIDE. Réponds UNIQUEMENT par un objet JSON strict : {\"tool\":\"write_file\",\"args\":{\"path\":\"...\",\"content\":\"...\"}} (sans XML).")
                     continue
                 }
-                withContext(Dispatchers.IO) { history.setStatus(sid, if (planOnly) "plan" else "done") }
-                emit(sid, "final", if (planOnly) "Plan prêt" else "Terminé", truncForStorage(answer, 1500), meta, onStep)
+                withContext(Dispatchers.IO) { history.setStatus(sid, if (effectivePlan) "plan" else "done") }
+                emit(sid, "final", if (effectivePlan) "Plan prêt" else "Terminé", truncForStorage(answer, 1500), meta, onStep)
                 return answer
             }
 
             val (toolName, args) = toolCall
+
+            if (reviewMode && toolName in destructiveTools) {
+                emit(sid, "tool", "? $toolName", truncForStorage(args.toString(2), 2000), "demande de permission", onStep)
+                val approved = confirmTool(toolName, args)
+                if (!approved) {
+                    emit(sid, "observation", "← Refusé", "L'utilisateur a refusé $toolName.", "refus", onStep)
+                    messages.add("assistant" to compactAssistant(answer, toolName, args))
+                    messages.add("user" to "REFUSÉ par l'utilisateur. Propose une autre approche ou demande confirmation différemment.")
+                    continue
+                }
+            }
+
             emit(sid, "tool", "→ $toolName", truncForStorage(args.toString(2), 4000), null, onStep)
             val obsRaw = withContext(Dispatchers.Default) { tools.execute(toolName, args) }
 
             var obs = obsRaw
             if (toolName == "list_files" && obs.contains("dossier introuvable", true)) {
-                obs += "\nCONSEIL: ce dossier n'existe pas encore. N'utilise PAS run_shell; fais directement write_file path='${args.optString("path")}/index.html' pour créer le fichier (le dossier sera créé automatiquement)."
+                obs += "\nCONSEIL: ce dossier n'existe pas. N'utilise PAS run_shell; fais directement write_file path='${args.optString("path")}/index.html' (créé automatiquement)."
             }
 
             emit(sid, "observation", "← $toolName", truncForStorage(obs, 6000), "sortie ${obs.length} car.", onStep)
 
-            val isError = obs.contains("KO", true) || obs.contains("ERREUR", true) || obs.contains("RUNTIME_ERRORS", true) || obs.contains("Traceback", true)
+            val isError = obs.contains("KO", true) || obs.contains("ERREUR", true) ||
+                obs.contains("RUNTIME_ERRORS", true) || obs.contains("Traceback", true)
             if (isError) {
                 val sig = toolName + "|" + obs.take(140)
                 if (sig == lastErrorSig) {
@@ -187,6 +221,7 @@ $attInfo
             messages.add("user" to "OBSERVATION ($toolName):\n" + truncForStorage(obs, 2500))
             trimMessages(messages)
         }
+
         val msg = "Limite de $maxSteps étapes atteinte."
         emit(sid, "error", "Limite", msg, null, onStep)
         withContext(Dispatchers.IO) { history.setStatus(sid, "error") }
