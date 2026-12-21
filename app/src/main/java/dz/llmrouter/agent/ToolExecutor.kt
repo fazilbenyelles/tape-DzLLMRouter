@@ -230,13 +230,20 @@ class ToolExecutor(
     }
 
     private fun snapshotRestore(name: String): String {
-        val snap = if (name.isBlank() || name == "latest") snapshotsDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
-        else snapshotsDir.listFiles()?.firstOrNull { it.isDirectory && it.name.contains(name) }
-        ?: return "ERREUR: snapshot introuvable"
-        workspace.listFiles()?.forEach { f ->
-            val rel = f.relativeTo(workspace).path
-            if (!rel.startsWith(".snapshots")) { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+    val snap = (
+        if (name.isBlank() || name == "latest") {
+            snapshotsDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+        } else {
+            snapshotsDir.listFiles()?.firstOrNull { it.isDirectory && it.name.contains(name) }
         }
+    ) ?: return "ERREUR: snapshot introuvable"
+    workspace.listFiles()?.forEach { f ->
+        val rel = f.relativeTo(workspace).path
+        if (!rel.startsWith(".snapshots")) { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+    }
+    copyRaw(snap, workspace)
+    return "Restauré depuis ${snap.name}"
+}
         copyRaw(snap, workspace)
         return "Restauré depuis ${snap.name}"
     }
