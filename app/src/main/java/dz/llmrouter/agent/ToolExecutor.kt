@@ -425,4 +425,147 @@ class ToolExecutor(
             while (true) {
                 skipWs()
                 if (i >= s.length) break
-                val c = s
+                val c = s[i]
+                if (c == '+') { i++; v += term() }
+                else if (c == '-') { i++; v -= term() }
+                else break
+            }
+            return v
+        }
+        private fun term(): Double {
+            var v = factor()
+            while (true) {
+                skipWs()
+                if (i >= s.length) break
+                val c = s[i]
+                if (c == '*') { i++; v *= factor() }
+                else if (c == '/') { i++; val d = factor(); if (d == 0.0) throw ArithmeticException("Division par 0"); v /= d }
+                else if (c == '%') { i++; v %= factor() }
+                else break
+            }
+            return v
+        }
+        private fun factor(): Double {
+            skipWs()
+            if (i >= s.length) throw IllegalArgumentException("Fin inattendue")
+            val c = s[i]
+            if (c == '-') { i++; return -factor() }
+            if (c == '+') { i++; return factor() }
+            if (c == '(') { i++; val v = expr(); skipWs(); if (i >= s.length || s[i] != ')') throw IllegalArgumentException(") manquant"); i++; return v }
+            return number()
+        }
+        private fun number(): Double {
+            skipWs(); val start = i
+            while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+            if (i == start) throw IllegalArgumentException("Nombre attendu à $i")
+            return s.substring(start, i).toDouble()
+        }
+        private fun skipWs() { while (i < s.length && s[i].isWhitespace()) i++ }
+    }
+
+    private fun regexTest(pattern: String, text: String): String {
+        if (pattern.isBlank()) return "ERREUR: pattern vide"
+        return try {
+            val r = Regex(pattern)
+            val matches = r.findAll(text).take(30).toList()
+            if (matches.isEmpty()) "Aucune correspondance"
+            else "Trouvé ${matches.size}:\n" + matches.joinToString("\n") { "• ${it.value} (pos ${it.range.first})" }
+        } catch (e: Exception) { "ERREUR regex: ${e.message}" }
+    }
+
+    private fun base64Tool(mode: String, text: String): String {
+        return try {
+            when (mode.lowercase()) {
+                "decode" -> String(android.util.Base64.decode(text, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                else -> android.util.Base64.encodeToString(text.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            }
+        } catch (e: Exception) { "ERREUR base64: ${e.message}" }
+    }
+
+    private fun jsonFormat(text: String): String {
+        if (text.isBlank()) return "ERREUR: text vide"
+        return try {
+            val t = text.trim()
+            if (t.startsWith("[")) org.json.JSONArray(t).toString(2)
+            else JSONObject(t).toString(2)
+        } catch (e: Exception) { "JSON_KO: ${e.message}" }
+    }
+
+    // ============ CUSTOM HTTP TOOL ============
+
+    private fun callCustomHttpTool(spec: ToolSpec, args: JSONObject): String {
+        if (spec.httpUrl.isBlank()) return "ERREUR: custom tool ${spec.id} sans URL"
+        val builder = Request.Builder().url(spec.httpUrl)
+        spec.httpHeaders.forEach { (k, v) -> builder.addHeader(k, v) }
+        val method = spec.httpMethod.uppercase().ifBlank { "POST" }
+        when (method) {
+            "GET" -> {
+                val q = args.keys().asSequence().joinToString("&") { k -> "$k=${java.net.URLEncoder.encode(args.optString(k), "UTF-8")}" }
+                val finalUrl = if (q.isBlank()) spec.httpUrl else if (spec.httpUrl.contains("?")) "${spec.httpUrl}&$q" else "${spec.httpUrl}?$q"
+                val b2 = Request.Builder().url(finalUrl); spec.httpHeaders.forEach { (k, v) -> b2.addHeader(k, v) }; b2.get()
+                val resp = http.newCall(b2.build()).execute()
+                return "[${resp.code}] ${trunc(resp.body?.string() ?: "", 4000)}"
+            }
+            "DELETE" -> builder.delete()
+            "PUT" -> builder.put(args.toString().toRequestBody("application/json".toMediaType()))
+            else -> builder.post(args.toString().toRequestBody("application/json".toMediaType()))
+        }
+        return try {
+            http.newCall(builder.build()).execute().use { resp ->
+                val txt = resp.body?.string() ?: ""
+                "[${resp.code}] ${trunc(txt, 4000)}"
+            }
+        } catch (e: Exception) { "ERREUR custom HTTP: ${e.message}" }
+    }
+
+    // ============ SHELL / VERIFY (inchangé) ============
+
+    private fun runShell(command: String): String {
+        val normalized = command.replace(Regex("/storage/emulated/0/Android/data/dz\\.llmrouter/files/FazilAgent/?|/sdcard/FazilAgent/?"), "").trim()
+        val parts = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return "ERREUR: commande vide"
+        return when (parts[0]) {
+            "pwd" -> workspace.absolutePath
+            "ls", "dir" -> listFiles(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: ""))
+            "cat" -> readFile(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: cat <fichier>"), 0, 400)
+            "head" -> {
+                val f = resolve(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: head <fichier>"))
+                if (!f.exists()) "ERREUR: introuvable" else f.readLines().take(30).joinToString("\n")
+            }
+            "tail" -> {
+                val f = resolve(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: tail <fichier>"))
+                if (!f.exists()) "ERREUR: introuvable" else f.readLines().takeLast(30).joinToString("\n")
+            }
+            "mkdir" -> { val t = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: mkdir <dossier>"; resolve(normalizePathArg(t)).mkdirs(); "Dossier créé: $t" }
+            "rm" -> deleteFile(normalizePathArg(parts.drop(1).lastOrNull { !it.startsWith("-") } ?: return "ERREUR: rm <fichier>"))
+            "echo" -> parts.drop(1).joinToString(" ")
+            "wc" -> { val f = resolve(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: wc <fichier>")); if (!f.exists()) "ERREUR: introuvable" else "${f.readLines().size} lignes, ${f.length()} octets" }
+            "tree" -> { val sb = StringBuilder(); workspace.walkTopDown().maxDepth(4).forEach { f -> val rel = f.relativeTo(workspace).path; if (!rel.startsWith(".snapshots")) { sb.append("  ".repeat(rel.count { it == '/' })); if (f.isDirectory) sb.appendLine("${f.name}/") else sb.appendLine(f.name) } }; sb.toString().take(4000) }
+            else -> "Commande non supportée: ${parts[0]}. Utilise les outils (list_files, read_file, run_verify...)."
+        }
+    }
+
+    private suspend fun runVerify(args: JSONObject): String {
+        val kind = args.optString("kind", "").lowercase()
+        val path = args.optString("path", "")
+        return when (kind) {
+            "html" -> {
+                val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"
+                val content = f.readText(); if (content.isBlank()) return "HTML_KO: fichier vide"
+                val openS = Regex("<script", RegexOption.IGNORE_CASE).findAll(content).count()
+                val closeS = Regex("</script>", RegexOption.IGNORE_CASE).findAll(content).count()
+                val openSt = Regex("<style", RegexOption.IGNORE_CASE).findAll(content).count()
+                val closeSt = Regex("</style>", RegexOption.IGNORE_CASE).findAll(content).count()
+                val issues = mutableListOf<String>()
+                if (openS != closeS) issues.add("balises <script> non équilibrées ($openS/$closeS)")
+                if (openSt != closeSt) issues.add("balises <style> non équilibrées ($openSt/$closeSt)")
+                if (issues.isNotEmpty()) "HTML_KO: ${issues.joinToString("; ")}" else "HTML_OK: ${content.length} octets"
+            }
+            "js" -> { val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"; jsRunner.validateJsSyntax(f.readText()) }
+            "html_run", "run_app" -> { val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"; jsRunner.runHtmlRuntimeCheck(f.readText()) }
+            "json" -> { val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"; try { JSONObject(f.readText()); "JSON_OK" } catch (_: Exception) { try { org.json.JSONArray(f.readText()); "JSON_OK" } catch (e: Exception) { "JSON_KO: ${e.message}" } } }
+            "js_code" -> jsRunner.validateJsSyntax(args.optString("code", ""))
+            else -> "Type inconnu: $kind (html, js, html_run, json, js_code)"
+        }
+    }
+}
