@@ -6,6 +6,7 @@ import dz.llmrouter.data.DefaultModels
 import dz.llmrouter.data.DefaultProviders
 import dz.llmrouter.data.ProviderRepository
 import dz.llmrouter.data.RequestLog
+import dz.llmrouter.net.ChatAttachment
 import dz.llmrouter.net.OpenAiClient
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -31,13 +32,21 @@ class FailoverEngine(
     private val repo: ProviderRepository,
     private val client: OpenAiClient = OpenAiClient()
 ) {
-    private val keylessBrokenStatic = setOf("kilo", "ovh", "aihorde")
+    private data class VisionSpec(val providerId: String, val apiModelId: String, val label: String)
+
+    private val visionSpecs = listOf(
+        VisionSpec("google_ai", "gemini-2.0-flash", "Gemini 2.0 Flash (Vision)"),
+        VisionSpec("google_ai", "gemini-2.5-flash", "Gemini 2.5 Flash (Vision)"),
+        VisionSpec("openrouter", "google/gemini-2.0-flash-exp:free", "Gemini 2.0 Flash Free (OpenRouter)"),
+        VisionSpec("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free", "Llama 3.2 Vision Free"),
+        VisionSpec("groq", "llama-3.2-11b-vision-preview", "Llama 3.2 Vision (Groq)")
+    )
 
     private fun preferredStaticApiIds(providerId: String): List<String> = when (providerId) {
         "google_ai" -> listOf("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro")
-        "groq" -> listOf("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen/qwen3-32b")
+        "groq" -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b")
         "openrouter" -> listOf("openrouter/free", "meta-llama/llama-3.3-70b-instruct:free", "deepseek/deepseek-r1:free")
-        "cerebras" -> listOf("llama3.1-8b", "qwen-3-32b", "gpt-oss-120b")
+        "cerebras" -> listOf("llama3.1-8b", "qwen-3-32b")
         "mistral" -> listOf("mistral-small-latest", "mistral-large-latest")
         "deepseek" -> listOf("deepseek-chat", "deepseek-reasoner")
         "together" -> listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo")
@@ -59,19 +68,24 @@ class FailoverEngine(
     fun ask(
         messages: List<Pair<String, String>>,
         requestedModelId: String? = null,
-        maxTokens: Int = 1024
+        maxTokens: Int = 1024,
+        requiredCapability: String? = null,
+        attachments: List<ChatAttachment> = emptyList()
     ): FailoverResult {
         val selectedId = requestedModelId ?: repo.getSelectedModelId()
         val explicit = selectedId != "auto"
-        val candidates = buildCandidateList(selectedId)
-        if (candidates.isEmpty()) return FailoverResult(
-            "none", "Aucun", "none", "Aucun", "", 0,
-            "Aucun modèle disponible. Vérifie tes clés dans « Mes clés » (bouton Reset CD si cooldown)."
-        )
+        val candidates = buildCandidateList(selectedId, requiredCapability)
+
+        if (candidates.isEmpty()) {
+            return FailoverResult(
+                "none", "Aucun", "none", "Aucun", "", 0,
+                "Aucun modèle disponible. Ajoute une clé dans « Mes clés » (et clique Reset CD si besoin)."
+            )
+        }
 
         val attempts = mutableListOf<String>()
         var lastError = "Échec"
-        val maxTotalAttempts = if (explicit) 4 else 10
+        val maxTotalAttempts = if (explicit) 4 else 12
         var totalAttempts = 0
 
         for (model in candidates) {
@@ -86,7 +100,7 @@ class FailoverEngine(
                 activeKeys.isEmpty() -> {
                     val soonest = repo.getSoonestCooldownSec(provider.id)
                     val msg = if (soonest > 0) "${provider.name}: toutes les clés en cooldown (${soonest}s)"
-                              else "${provider.name}: aucune clé active"
+                    else "${provider.name}: aucune clé active"
                     attempts.add(msg); lastError = msg; continue
                 }
                 else -> activeKeys.take(2)
@@ -101,7 +115,14 @@ class FailoverEngine(
                     else -> entry?.key
                 }
                 val start = System.currentTimeMillis()
-                val res = client.chatCompletion(baseUrl, keyVal, model.apiModelId, messages, maxTokens)
+                val res = client.chatCompletion(
+                    baseUrl = baseUrl,
+                    apiKey = keyVal,
+                    model = model.apiModelId,
+                    messages = messages,
+                    maxTokens = maxTokens,
+                    attachments = attachments
+                )
                 val latency = System.currentTimeMillis() - start
 
                 res.onSuccess { answer ->
@@ -127,7 +148,7 @@ class FailoverEngine(
                     val code = parseHttpCode(msg)
                     if (entry != null) repo.recordKeyFailure(entry.id, code, msg)
                     repo.recordProviderFailure(provider.id, model.apiModelId, code, msg)
-                    val line = "${provider.name}${entry?.let { " [${it.label}]" } ?: ""} · ${model.displayName} : ${msg.take(80)}"
+                    val line = "${provider.name}${entry?.let { " [${it.label}]" } ?: ""} · ${model.displayName} : ${msg.take(90)}"
                     attempts.add(line); lastError = line
                     repo.addLog(RequestLog(
                         timestamp = System.currentTimeMillis(), providerId = provider.id,
@@ -180,12 +201,6 @@ class FailoverEngine(
             res.onSuccess { models -> if (models.isNotEmpty()) { repo.saveSyncedModels(p.id, models); successCount++; totalModels += models.size } }
             res.onFailure { err -> errors.add("${p.name}: ${err.message ?: "erreur"}") }
         }
-        val customUrl = repo.getCustomBaseUrl("custom")
-        if (!customUrl.isNullOrBlank() && repo.isProviderEnabled("custom")) {
-            val res = client.fetchModels(customUrl, repo.getKey("custom"))
-            res.onSuccess { models -> if (models.isNotEmpty()) { repo.saveSyncedModels("custom", models); successCount++; totalModels += models.size } }
-            res.onFailure { err -> errors.add("Custom: ${err.message ?: "erreur"}") }
-        }
         val time = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()).format(Date())
         repo.setLastSyncTime(time)
         return SyncReport(successCount, totalModels, errors)
@@ -218,19 +233,45 @@ class FailoverEngine(
         return models.sortedWith(compareBy<AiModel> { m ->
             val idx = pref.indexOf(m.apiModelId)
             if (idx >= 0) idx else 100
-        }.thenBy { m -> m.tier })
+        }.thenBy { it.tier })
     }
 
-    private fun buildCandidateList(selectedId: String): List<AiModel> {
-        if (selectedId != "auto") {
-            val resolved = resolveModel(selectedId)
-            return if (resolved != null) listOf(resolved) else emptyList()
+    private fun buildCandidateList(selectedId: String, requiredCapability: String?): List<AiModel> {
+        val result = mutableListOf<AiModel>()
+
+        if (requiredCapability == "vision") {
+            for (v in visionSpecs) {
+                val p = DefaultProviders.find(v.providerId) ?: continue
+                if (p.requiresKey && repo.getActiveKeysForProvider(p.id).isEmpty()) continue
+                val ai = AiModel(
+                    id = "vision|${v.providerId}|${v.apiModelId}",
+                    displayName = v.label,
+                    providerId = v.providerId,
+                    providerLabel = v.providerId,
+                    tier = "Vision",
+                    capabilities = listOf("vision"),
+                    apiModelId = v.apiModelId
+                )
+                result.add(ai)
+            }
+            val poll = DefaultProviders.find("pollinations")
+            if (poll != null && poll.baseUrl.isNotBlank()) {
+                result.add(DefaultModels.dynamicModel("pollinations", "openai"))
+            }
+            if (result.isNotEmpty()) return result.distinctBy { it.id }
         }
 
-        val result = mutableListOf<AiModel>()
+        if (selectedId != "auto") {
+            val resolved = resolveModel(selectedId)
+            if (resolved != null) {
+                result.add(resolved)
+                return result
+            }
+        }
+
         val providersSorted = DefaultProviders.list.sortedBy { it.priority }
 
-        // 1) Fournisseurs avec clé active (Google, Groq, OpenRouter, etc.)
+        // 1. Fournisseurs avec clés actives
         for (p in providersSorted) {
             if (!p.requiresKey || p.id == "custom") continue
             if (repo.getActiveKeysForProvider(p.id).isEmpty()) continue
@@ -240,31 +281,17 @@ class FailoverEngine(
             result.addAll(ordered.take(3))
         }
 
-        // 2) Pollinations (sans clé, fonctionne via son endpoint)
+        // 2. Pollinations (sans clé)
         val poll = DefaultProviders.find("pollinations")
         if (poll != null && poll.baseUrl.isNotBlank()) {
-            val synced = repo.getSyncedModels("pollinations").map { DefaultModels.dynamicModel("pollinations", it) }
             val static = DefaultModels.list.filter { it.providerId == "pollinations" }
-            val ordered = sortModelsForProvider("pollinations", (static + synced).distinctBy { it.apiModelId })
-            result.addAll(ordered.take(3))
+            result.addAll(sortModelsForProvider("pollinations", static).take(2))
         }
 
-        // 3) Modèles synchronisés des fournisseurs sans clé (Kilo/OVH/Aihorde uniquement s'ils ont été sync)
+        // 3. Modèles synchronisés Kilo / OVH / Aihorde uniquement si déjà sync
         for (pid in listOf("kilo", "ovh", "aihorde")) {
             val synced = repo.getSyncedModels(pid).map { DefaultModels.dynamicModel(pid, it) }
             if (synced.isNotEmpty()) result.addAll(sortModelsForProvider(pid, synced).take(2))
-        }
-
-        // 4) Custom si URL fournie
-        val customUrl = repo.getCustomBaseUrl("custom")
-        if (!customUrl.isNullOrBlank() && repo.isProviderEnabled("custom")) {
-            result.addAll(DefaultModels.list.filter { it.providerId == "custom" }.take(1))
-        }
-
-        // 5) En dernier recours uniquement, si rien d'autre et que l'utilisateur n'a aucune clé :
-        if (result.isEmpty()) {
-            val staticKeyless = DefaultModels.list.filter { it.providerId == "pollinations" }
-            result.addAll(staticKeyless.take(2))
         }
 
         return result.distinctBy { it.id }
