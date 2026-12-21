@@ -211,26 +211,29 @@ class ProviderRepository(context: Context) {
             tokens = e.tokens + tokens,
             latencySum = e.latencySum + latencyMs,
             lastUsedAt = System.currentTimeMillis(),
-            cooldownUntil = 0
+            cooldownUntil = 0,
+            status = "SAINE"
         ))
     }
 
     fun recordKeyFailure(keyId: String, code: Int, msg: String) {
         val e = getKeyById(keyId) ?: return
         val dur = when {
-            code == 429 -> 120_000L
+            code == 429 -> 60_000L
             code == 402 -> 3_600_000L
             code == 401 || code == 403 -> 1_800_000L
-            code in 500..599 -> 60_000L
-            code == 404 -> 120_000L
-            else -> 30_000L
+            code in 500..599 || code == 0 -> 15_000L
+            code == 404 || code == 400 -> 0L
+            else -> 5_000L
         }
+        val newCooldown = if (dur > 0L) System.currentTimeMillis() + dur else e.cooldownUntil
+        val newStatus = if (code == 401 || code == 403) "ERREUR" else e.status
         updateKey(e.copy(
             requests = e.requests + 1,
             failures = e.failures + 1,
             lastUsedAt = System.currentTimeMillis(),
-            cooldownUntil = System.currentTimeMillis() + dur,
-            status = if (code == 401 || code == 403) "ERREUR" else e.status
+            cooldownUntil = newCooldown,
+            status = newStatus
         ))
     }
 
@@ -256,12 +259,12 @@ class ProviderRepository(context: Context) {
         return cds.minOf { (it.cooldownUntil - now + 999) / 1000 }
     }
 
-    // ---- Compat ancien écran Clés ----
+    // Compat ancien écran Clés
     fun saveKey(providerId: String, apiKey: String, label: String, customBaseUrl: String? = null) {
         synchronized(lock) {
             val existing = listKeys(providerId)
             if (existing.isEmpty()) addKey(providerId, apiKey, label.ifBlank { "Clé $providerId" })
-            else updateKey(existing.first().copy(key = apiKey.trim(), label = label.trim().ifBlank { existing.first().label }, enabled = true, status = "", testedAt = ""))
+            else updateKey(existing.first().copy(key = apiKey.trim(), label = label.trim().ifBlank { existing.first().label }, enabled = true, status = "", testedAt = "", cooldownUntil = 0))
             if (!customBaseUrl.isNullOrBlank()) saveProviderCustomUrl(providerId, customBaseUrl)
         }
     }
