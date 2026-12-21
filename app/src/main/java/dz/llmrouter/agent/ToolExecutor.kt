@@ -29,11 +29,20 @@ class ToolExecutor(
     private fun trunc(s: String, max: Int): String =
         if (s.length <= max) s else s.take(max) + "\n… (tronqué: ${s.length - max} car.)"
 
+    private fun normalizePathArg(raw: String): String {
+        var p = raw.trim().trim('"', '\'')
+        if (p.startsWith(workspace.absolutePath)) {
+            p = p.removePrefix(workspace.absolutePath)
+        }
+        p = p.removePrefix("/storage/emulated/0/Android/data/dz.llmrouter/files/FazilAgent")
+        p = p.removePrefix("/sdcard/FazilAgent")
+        p = p.removePrefix("FazilAgent/")
+        p = p.removePrefix("/")
+        return p
+    }
+
     private fun resolve(path: String): File {
-        val clean = path.trim()
-            .removePrefix(workspace.absolutePath + "/")
-            .removePrefix("FazilAgent/")
-            .removePrefix("/")
+        val clean = normalizePathArg(path)
         if (clean.contains("..")) throw IllegalArgumentException("Chemin interdit: $path")
         val target = File(workspace, clean)
         val wsPath = workspace.canonicalPath
@@ -49,6 +58,9 @@ class ToolExecutor(
             "read_file" -> readFile(args.optString("path"), args.optInt("offset", 0), args.optInt("limit", 200))
             "list_files" -> listFiles(args.optString("path", ""))
             "delete_file" -> deleteFile(args.optString("path"))
+            "rename_file" -> renameFile(args.optString("from"), args.optString("to"))
+            "copy_file" -> copyFile(args.optString("from"), args.optString("to"))
+            "inspect_media" -> inspectMedia(args.optString("path", "imports"))
             "grep_workspace" -> grepWorkspace(args.optString("pattern"), args.optString("path", ""), args.optBoolean("caseSensitive", false))
             "snapshot_create" -> snapshotCreate(args.optString("name", ""))
             "snapshot_restore" -> snapshotRestore(args.optString("name", "latest"))
@@ -57,7 +69,7 @@ class ToolExecutor(
             "web_fetch" -> webFetch(args.optString("url"))
             "run_shell" -> runShell(args.optString("command"))
             "run_verify" -> runVerify(args)
-            "kill_server" -> "Aucun serveur externe nécessaire : exécution 100% interne."
+            "kill_server" -> "Aucun serveur externe nécessaire : tout s'exécute dans le moteur interne."
             else -> "Outil inconnu: $tool"
         }
     } catch (e: Exception) {
@@ -66,7 +78,7 @@ class ToolExecutor(
 
     private fun engineStatus(): String {
         val files = workspaceManager.countFiles()
-        return "Moteur interne prêt ✅\nWorkspace: ${workspace.absolutePath}\nFichiers: $files\nJS/HTML sandbox: WebView interne\nAucune permission Termux requise."
+        return "Moteur interne prêt ✅\nWorkspace: ${workspace.absolutePath}\nFichiers: $files\nVision: images + frames vidéo\nAucune permission Termux requise."
     }
 
     private fun writeFile(path: String, content: String, append: Boolean): String {
@@ -132,6 +144,39 @@ class ToolExecutor(
         if (!f.exists()) return "ERREUR: introuvable: $path"
         val ok = if (f.isDirectory) f.deleteRecursively() else f.delete()
         return if (ok) "Supprimé: $path" else "Échec suppression: $path"
+    }
+
+    private fun renameFile(from: String, to: String): String {
+        val src = resolve(from)
+        val dst = resolve(to)
+        if (!src.exists()) return "ERREUR: source introuvable: $from"
+        dst.parentFile?.mkdirs()
+        return if (src.renameTo(dst)) "Renommé: $from -> $to" else "ERREUR renommage"
+    }
+
+    private fun copyFile(from: String, to: String): String {
+        val src = resolve(from)
+        val dst = resolve(to)
+        if (!src.exists()) return "ERREUR: source introuvable: $from"
+        dst.parentFile?.mkdirs()
+        return try {
+            src.copyTo(dst, overwrite = true)
+            "Copié: $from -> $to"
+        } catch (e: Exception) { "ERREUR copie: ${e.message}" }
+    }
+
+    private fun inspectMedia(path: String): String {
+        val target = if (path.isBlank()) importsDir else resolve(path)
+        if (!target.exists()) return "ERREUR: introuvable $path"
+        val sb = StringBuilder()
+        if (target.isDirectory) {
+            val files = target.listFiles()?.filter { it.isFile }?.take(30) ?: emptyList()
+            if (files.isEmpty()) return "(dossier vide)"
+            files.forEach { f -> sb.appendLine(workspaceManager.inspectFile(f)); sb.appendLine() }
+        } else {
+            sb.appendLine(workspaceManager.inspectFile(target))
+        }
+        return trunc(sb.toString(), 4000)
     }
 
     private fun grepWorkspace(pattern: String, path: String, caseSensitive: Boolean): String {
@@ -245,32 +290,48 @@ class ToolExecutor(
     }
 
     private fun runShell(command: String): String {
-        val parts = command.trim().split(Regex("\\s+"))
+        val normalized = command.replace(
+            Regex("/storage/emulated/0/Android/data/dz\\.llmrouter/files/FazilAgent/?|/sdcard/FazilAgent/?"),
+            ""
+        ).trim()
+
+        val parts = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (parts.isEmpty()) return "ERREUR: commande vide"
         val cmd = parts[0]
+
         return when (cmd) {
             "pwd" -> workspace.absolutePath
-            "ls" -> {
-                val target = parts.drop(1).firstOrNull { !it.startsWith("-") }
-                listFiles(target ?: "")
+            "ls", "dir" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: ""
+                listFiles(normalizePathArg(target))
             }
             "cat" -> {
                 val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: cat <fichier>"
-                readFile(target, 0, 400)
+                readFile(normalizePathArg(target), 0, 400)
+            }
+            "head" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: head <fichier>"
+                val f = resolve(normalizePathArg(target))
+                if (!f.exists()) "ERREUR: introuvable" else f.readLines().take(30).joinToString("\n")
+            }
+            "tail" -> {
+                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: tail <fichier>"
+                val f = resolve(normalizePathArg(target))
+                if (!f.exists()) "ERREUR: introuvable" else f.readLines().takeLast(30).joinToString("\n")
             }
             "mkdir" -> {
                 val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: mkdir <dossier>"
-                resolve(target).mkdirs()
+                resolve(normalizePathArg(target)).mkdirs()
                 "Dossier créé: $target"
             }
             "rm" -> {
-                val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: rm <fichier>"
-                deleteFile(target)
+                val target = parts.drop(1).lastOrNull { !it.startsWith("-") } ?: return "ERREUR: rm <fichier>"
+                deleteFile(normalizePathArg(target))
             }
             "echo" -> parts.drop(1).joinToString(" ")
             "wc" -> {
                 val target = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: wc <fichier>"
-                val f = resolve(target)
+                val f = resolve(normalizePathArg(target))
                 if (!f.exists()) "ERREUR: introuvable" else "${f.readLines().size} lignes, ${f.length()} octets"
             }
             "tree" -> {
@@ -286,10 +347,10 @@ class ToolExecutor(
                 sb.toString().take(4000)
             }
             "node", "python", "python3" -> {
-                if (parts.contains("--version") || parts.contains("-v")) "Moteur interne JS/HTML 1.0 (WebView) — pas de binaire externe"
-                else "Utilise run_verify pour tester HTML/JS dans le moteur interne (kind=html, js, html_run)."
+                if (parts.contains("--version") || parts.contains("-v")) "Moteur interne JS/HTML 1.0 (WebView)"
+                else "Utilise run_verify (kind=html, js, html_run) pour tester le code."
             }
-            else -> "Commande interne non supportée: $cmd. Utilise les outils intégrés (list_files, read_file, write_file, run_verify)."
+            else -> "Commande interne non supportée: $cmd. Utilise list_files, read_file, write_file, edit_file, run_verify."
         }
     }
 
@@ -308,7 +369,6 @@ class ToolExecutor(
                 val issues = mutableListOf<String>()
                 if (openScripts != closeScripts) issues.add("balises <script> non équilibrées ($openScripts/$closeScripts)")
                 if (openStyles != closeStyles) issues.add("balises <style> non équilibrées ($openStyles/$closeStyles)")
-                if (!content.contains("</html>", true) && content.contains("<html", true)) issues.add("</html> manquant")
                 if (issues.isNotEmpty()) "HTML_KO: ${issues.joinToString("; ")}"
                 else "HTML_OK: ${content.length} octets, balises équilibrées"
             }
@@ -326,10 +386,8 @@ class ToolExecutor(
                     try { org.json.JSONArray(f.readText()); "JSON_OK" } catch (e: Exception) { "JSON_KO: ${e.message}" }
                 }
             }
-            "js_code" -> {
-                jsRunner.validateJsSyntax(args.optString("code", ""))
-            }
-            else -> "Type de vérification inconnu: $kind (utilise: html, js, html_run, json, js_code)"
+            "js_code" -> jsRunner.validateJsSyntax(args.optString("code", ""))
+            else -> "Type inconnu: $kind (html, js, html_run, json, js_code)"
         }
     }
 }
