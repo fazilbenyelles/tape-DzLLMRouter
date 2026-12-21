@@ -8,29 +8,15 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import dz.llmrouter.agent.LocalWorkspace
 import dz.llmrouter.data.ProviderRepository
 import dz.llmrouter.router.FailoverEngine
 import dz.llmrouter.router.LocalApiServer
 import dz.llmrouter.ui.AgentScreen
-import dz.llmrouter.ui.DzApp
 
 class MainActivity : ComponentActivity() {
     private var server: LocalApiServer? = null
@@ -47,18 +33,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
-                Surface {
-                    var tab by remember { mutableStateOf(0) }
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) {
-                            if (tab == 0) AgentScreen(repo = repo, engine = engine)
-                            else DzApp(repo = repo, engine = engine)
-                        }
-                        NavigationBar {
-                            NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Build, "Studio") }, label = { Text("Studio") })
-                            NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Chat, "Router") }, label = { Text("Router / Chat") })
-                        }
-                    }
+                Surface(Modifier.fillMaxSize()) {
+                    AgentScreen(repo = repo, engine = engine)
                 }
             }
         }
@@ -89,8 +65,7 @@ class MainActivity : ComponentActivity() {
         val ws = LocalWorkspace(applicationContext)
         val names = mutableListOf<String>()
         for (u in uris) {
-            val n = FileImportUtil.copyUriToImports(this, u, ws.importsDir)
-            if (n != null) names.add(n)
+            FileImportUtil.copyUriToImports(this, u, ws.importsDir)?.let { names.add(it) }
         }
         if (names.isNotEmpty()) {
             val prefs = getSharedPreferences("agent_ui", Context.MODE_PRIVATE)
