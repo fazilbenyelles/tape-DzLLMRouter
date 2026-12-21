@@ -1,6 +1,7 @@
 package dz.llmrouter.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,7 +23,6 @@ import dz.llmrouter.agent.ProjectConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Composable
 fun GitHubPublishDialog(
@@ -140,9 +140,7 @@ fun GitHubPublishDialog(
                                         if (f.isFile) {
                                             val rel = f.relativeTo(ws.root).path
                                             if (!rel.startsWith(".snapshots") && !rel.startsWith("imports") && f.length() < 1_000_000) {
-                                                try {
-                                                    map[rel] = f.readText(Charsets.UTF_8)
-                                                } catch (_: Exception) {}
+                                                try { map[rel] = f.readText(Charsets.UTF_8) } catch (_: Exception) {}
                                             }
                                         }
                                     }
