@@ -95,7 +95,6 @@ class OpenAiClient {
         if (baseUrl.isBlank()) return Result.failure(IOException("URL de base manquante"))
         val trimmed = baseUrl.trimEnd('/')
 
-        // Cas particuliers sans /models OpenAI standard
         if (trimmed.contains("pollinations.ai")) {
             return Result.success(listOf("openai", "openai-fast", "mistral", "deepseek", "qwen-coder", "llama"))
         }
@@ -149,11 +148,15 @@ class OpenAiClient {
         }
     }
 
-    fun testConnection(baseUrl: String, apiKey: String?): Result<String> {
+    fun testConnection(
+        baseUrl: String,
+        apiKey: String?,
+        fallbackModel: String = "gpt-4o-mini"
+    ): Result<String> {
         if (baseUrl.isBlank()) return Result.failure(IOException("URL manquante"))
         val trimmed = baseUrl.trimEnd('/')
         if (trimmed.contains("pollinations.ai")) {
-            return chatCompletion(trimmed, null, "openai", listOf("user" to "ping"), maxTokens = 8)
+            return chatCompletion(trimmed, null, fallbackModel, listOf("user" to "ping"), maxTokens = 8)
         }
         val modelsUrl = buildModelsUrl(trimmed)
         val builder = Request.Builder().url(modelsUrl).get()
@@ -163,7 +166,7 @@ class OpenAiClient {
                 if (resp.isSuccessful) {
                     Result.success("OK")
                 } else if (resp.code == 404 || resp.code == 405) {
-                    chatCompletion(baseUrl, apiKey, "gpt-4o-mini", listOf("user" to "ping"), maxTokens = 8)
+                    chatCompletion(baseUrl, apiKey, fallbackModel, listOf("user" to "ping"), maxTokens = 8)
                 } else {
                     Result.failure(IOException("HTTP ${resp.code}"))
                 }
