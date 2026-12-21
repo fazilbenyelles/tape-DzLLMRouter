@@ -11,66 +11,54 @@ class AgentEngine(
     private val repo: ProviderRepository,
     private val router: FailoverEngine,
     private val tools: ToolExecutor,
-    private val history: AgentHistory
+    private val history: AgentHistory,
+    private val toolLib: ToolLibrary
 ) {
     @Volatile private var cancelRequested = false
 
-    private val allowedNormal = setOf(
-        "engine_status", "write_file", "edit_file", "read_file", "list_files", "delete_file",
-        "rename_file", "copy_file", "inspect_media",
-        "grep_workspace", "snapshot_create", "snapshot_restore", "snapshot_list",
-        "export_zip", "web_fetch", "run_shell", "run_verify", "kill_server"
-    )
-    private val allowedPlan = setOf("engine_status", "list_files", "read_file", "inspect_media", "grep_workspace", "web_fetch")
+    private val alwaysAllowed = setOf("engine_status", "list_tools")
+    private val planSafeTools = setOf("engine_status", "list_tools", "list_files", "read_file", "inspect_media", "grep_workspace", "web_fetch", "web_search", "wikipedia_search", "weather", "currency", "now")
 
     fun cancel() { cancelRequested = true }
 
+    private fun allowedFor(planOnly: Boolean): Set<String> {
+        val base = toolLib.enabledToolIds()
+        return if (planOnly) (base intersect planSafeTools) + alwaysAllowed else base + alwaysAllowed
+    }
+
     private fun buildSystemPrompt(attachments: List<ChatAttachment>): String {
+        val enabled = toolLib.allTools().filter { it.enabled }
+        val toolLines = enabled.joinToString("\n") { "- ${it.id} (${it.category}): ${it.description} | args: ${it.paramsHint}" }
         val attInfo = if (attachments.isEmpty()) "" else {
-            "\nFICHIERS JOINTS PAR L'UTILISATEUR:\n" + attachments.joinToString("\n") {
-                "- ${it.kind.uppercase()}: imports/${java.io.File(it.path).name} (mime=${it.mime})"
-            } + "\nUtilise inspect_media, read_file ou analyse directement l'image jointe."
+            "\nFICHIERS JOINTS:\n" + attachments.joinToString("\n") { "- ${it.kind.uppercase()}: imports/${java.io.File(it.path).name}" }
         }
         return """
-Tu es FazilBnAgent, un agent de développement autonome intégré dans Android (sans Termux).
+Tu es FazilBnAgent, agent de développement autonome (100% interne Android, sans Termux).
 
 WORKSPACE: ${tools.workspace.absolutePath}
-IMPORTS: imports/ (contient les fichiers/images/vidéos envoyés par l'utilisateur)
+IMPORTS: imports/ (fichiers/images/vidéos envoyés par l'utilisateur)
 
-OUTILS (un seul appel par réponse, JSON strict SANS balises XML):
-1. engine_status: {}
-2. write_file: {"path":"snake/index.html","content":"...","append":false}
-3. edit_file: {"path":"snake/index.html","find":"ancien","replace":"nouveau","count":1}
-4. read_file: {"path":"snake/index.html","offset":0,"limit":200}
-5. list_files: {"path":"snake"}
-6. delete_file: {"path":"snake/vieux.txt"}
-7. rename_file: {"from":"a.html","to":"b.html"}
-8. copy_file: {"from":"a.html","to":"b.html"}
-9. inspect_media: {"path":"imports"}  ← inspecte les images/vidéos/fichiers joints
-10. grep_workspace: {"pattern":"score","path":"","caseSensitive":false}
-11. snapshot_create: {"name":"avant-opti"}
-12. snapshot_restore: {"name":"latest"}
-13. snapshot_list: {}
-14. export_zip: {"path":"snake"}
-15. web_fetch: {"url":"https://..."}
-16. run_shell: {"command":"ls snake"}
-17. run_verify: {"kind":"html|js|html_run|json|js_code","path":"snake/index.html"}
-18. kill_server: {}
+OUTILS ACTIVÉS (parmi ${enabled.size}, ${toolLib.allTools().size} au total) :
+$toolLines
 
-FORMAT STRICT:
-Réponds UNIQUEMENT par : {"tool":"write_file","args":{"path":"...","content":"..."}}
-Jamais de <tool_call>, jamais de texte avant/après un appel d'outil.
-Un seul outil par étape. Après l'appel, tu reçois "OBSERVATION (tool): ..." puis tu continues.
-Quand tout est terminé : réponds par du texte commençant par "TERMINÉ:" + résumé court.
+FORMAT STRICT (obligatoire, sans balises XML) :
+{"tool":"write_file","args":{"path":"snake/index.html","content":"..."}}
+- Un seul outil par étape.
+- Jamais de <tool_call>, jamais de texte avant/après un appel.
+- Après chaque appel, tu reçois "OBSERVATION (tool): ..." et tu continues.
+- Quand tout est fini : texte commençant par "TERMINÉ:" + résumé court.
 
-RÈGLES DE CRÉATION / CORRECTION:
-- Pour créer un jeu/app HTML5 : write_file "snake/index.html" directement (ne fais PAS list_files sur "snake" avant, le dossier sera créé automatiquement).
-- Ensuite : run_verify kind="html" path="snake/index.html", puis kind="html_run" path="snake/index.html".
+RÈGLES CRÉATION / CORRECTION:
+- Créer un jeu/app HTML5 : write_file "snake/index.html" DIRECT (ne fais PAS list_files sur un dossier inexistant).
+- Puis : run_verify kind="html" path="snake/index.html", puis run_verify kind="html_run" path="snake/index.html".
 - Si HTML_RUNTIME_ERRORS → corrige avec edit_file → re-teste.
 - Ne termine JAMAIS sans HTML_OK + HTML_RUNTIME_OK.
-- Utilise edit_file pour modifier un fichier existant (économise les tokens).
-- Pour une image/fichier joint : le modèle vision l'a déjà reçue, utilise inspect_media ou lis le fichier imports/.
-- Chemins toujours relatifs au workspace (ex: "snake/index.html", "imports/photo.jpg").
+- Pour modifier un fichier existant : edit_file (find/replace) plutôt que write_file complet.
+- Pour chercher du code : grep_workspace.
+- Pour lire une doc : web_fetch ou web_search.
+- Pour analyser une image : elle est déjà envoyée au modèle Vision ; utilise inspect_media ou read_file si besoin.
+- Chemins relatifs uniquement (ex: "snake/index.html", "imports/photo.jpg").
+- Si l'utilisateur a importé des fichiers : inspecte imports/ avant d'agir.
 $attInfo
 """.trimIndent()
     }
@@ -101,7 +89,7 @@ $attInfo
         onSession(session)
         withContext(Dispatchers.IO) { history.setStatus(sid, "running") }
 
-        val allowed = if (planOnly) allowedPlan else allowedNormal
+        val allowed = allowedFor(planOnly)
         val hasVisual = attachments.any { it.kind == "image" || it.kind == "video" }
         val requiredCapability = if (hasVisual) "vision" else null
 
@@ -139,15 +127,8 @@ $attInfo
             }
 
             val res = withContext(Dispatchers.IO) {
-                router.ask(
-                    messages = messages,
-                    requestedModelId = modelId,
-                    maxTokens = 2048,
-                    requiredCapability = requiredCapability,
-                    attachments = if (step == 1) attachments else emptyList()
-                )
+                router.ask(messages, modelId, 2048, requiredCapability, if (step == 1) attachments else emptyList())
             }
-
             if (res.error != null) {
                 emit(sid, "error", "Erreur routeur", res.error, null, onStep)
                 withContext(Dispatchers.IO) { history.setStatus(sid, "error") }
@@ -165,13 +146,11 @@ $attInfo
 
             val toolCall = parseToolCall(answer, allowed)
             if (toolCall == null) {
-                val looksLikeToolAttempt = answer.contains("<tool_call>", true) ||
-                    answer.contains("\"tool\"", true) ||
-                    answer.contains("\"args\"", true)
+                val looksLikeToolAttempt = answer.contains("<tool_call>", true) || answer.contains("\"tool\"", true) || answer.contains("\"args\"", true)
                 if (looksLikeToolAttempt && formatRetries < 2) {
                     formatRetries++
                     messages.add("assistant" to answer.take(800))
-                    messages.add("user" to "FORMAT INVALIDE. Réponds UNIQUEMENT par un objet JSON strict : {\"tool\":\"write_file\",\"args\":{\"path\":\"snake/index.html\",\"content\":\"...\"}} sans balises XML.")
+                    messages.add("user" to "FORMAT INVALIDE. Réponds UNIQUEMENT par un objet JSON strict : {\"tool\":\"write_file\",\"args\":{\"path\":\"snake/index.html\",\"content\":\"...\"}} (sans XML).")
                     continue
                 }
                 withContext(Dispatchers.IO) { history.setStatus(sid, if (planOnly) "plan" else "done") }
@@ -185,13 +164,12 @@ $attInfo
 
             var obs = obsRaw
             if (toolName == "list_files" && obs.contains("dossier introuvable", true)) {
-                obs += "\nCONSEIL: ce dossier n'existe pas encore. Ne fais pas run_shell; utilise directement write_file avec path='${args.optString("path")}/index.html' pour créer le fichier (le dossier sera créé automatiquement)."
+                obs += "\nCONSEIL: ce dossier n'existe pas encore. N'utilise PAS run_shell; fais directement write_file path='${args.optString("path")}/index.html' pour créer le fichier (le dossier sera créé automatiquement)."
             }
 
             emit(sid, "observation", "← $toolName", truncForStorage(obs, 6000), "sortie ${obs.length} car.", onStep)
 
-            val isError = obs.contains("KO", true) || obs.contains("ERREUR", true) ||
-                obs.contains("RUNTIME_ERRORS", true) || obs.contains("Traceback", true)
+            val isError = obs.contains("KO", true) || obs.contains("ERREUR", true) || obs.contains("RUNTIME_ERRORS", true) || obs.contains("Traceback", true)
             if (isError) {
                 val sig = toolName + "|" + obs.take(140)
                 if (sig == lastErrorSig) {
@@ -209,7 +187,6 @@ $attInfo
             messages.add("user" to "OBSERVATION ($toolName):\n" + truncForStorage(obs, 2500))
             trimMessages(messages)
         }
-
         val msg = "Limite de $maxSteps étapes atteinte."
         emit(sid, "error", "Limite", msg, null, onStep)
         withContext(Dispatchers.IO) { history.setStatus(sid, "error") }
@@ -229,32 +206,16 @@ $attInfo
             val obj = JSONObject(); obj.put("tool", toolName)
             val a = JSONObject()
             when (toolName) {
-                "write_file" -> {
-                    a.put("path", args.optString("path"))
-                    a.put("content", "... (${args.optString("content").length} car. écrits, contenu omis)")
-                }
-                "edit_file" -> {
-                    a.put("path", args.optString("path"))
-                    a.put("find", args.optString("find").take(200))
-                    a.put("replace", args.optString("replace").take(200))
-                }
-                else -> {
-                    val it = args.keys()
-                    while (it.hasNext()) {
-                        val k = it.next()
-                        val v = args.opt(k)
-                        a.put(k, if (v is String) v.take(250) else v)
-                    }
-                }
+                "write_file" -> { a.put("path", args.optString("path")); a.put("content", "... (${args.optString("content").length} car. écrits, omis)") }
+                "edit_file" -> { a.put("path", args.optString("path")); a.put("find", args.optString("find").take(200)); a.put("replace", args.optString("replace").take(200)) }
+                else -> { val it = args.keys(); while (it.hasNext()) { val k = it.next(); val v = args.opt(k); a.put(k, if (v is String) v.take(250) else v) } }
             }
             obj.put("args", a); obj.toString()
         } catch (_: Exception) { answer.take(1500) }
     }
 
     private fun summarizeForReplay(content: String): String = try {
-        val obj = JSONObject(content)
-        val tool = obj.optString("tool", "")
-        val args = obj.optJSONObject("args")
+        val obj = JSONObject(content); val tool = obj.optString("tool", ""); val args = obj.optJSONObject("args")
         if (tool.isNotBlank() && args != null) compactAssistant(content, tool, args) else content.take(2000)
     } catch (_: Exception) { content.take(2000) }
 
@@ -262,35 +223,11 @@ $attInfo
         fun total() = messages.sumOf { it.first.length + it.second.length }
         var guard = 0
         while (total() > maxChars && messages.size > 4 && guard < 60) {
-            messages.removeAt(1)
-            if (messages.size > 4) messages.removeAt(1)
-            guard++
-        }
-    }
-
-    private fun aliasTool(name: String): String {
-        val clean = name.trim().lowercase()
-        return when {
-            clean.contains("shell") || clean.contains("bash") || clean.contains("terminal") || clean.contains("exec") -> "run_shell"
-            clean.contains("write_file") || clean.contains("create_file") || clean.contains("save_file") -> "write_file"
-            clean.contains("edit_file") || clean.contains("replace") || clean.contains("patch") -> "edit_file"
-            clean.contains("read_file") || clean == "cat" -> "read_file"
-            clean.contains("list_files") || clean == "ls" || clean.contains("list_dir") -> "list_files"
-            clean.contains("delete") || clean.contains("remove") -> "delete_file"
-            clean.contains("rename") || clean.contains("move") -> "rename_file"
-            clean.contains("copy") -> "copy_file"
-            clean.contains("verify") || clean.contains("test_app") || clean.contains("run_test") -> "run_verify"
-            clean.contains("grep") || clean.contains("search") -> "grep_workspace"
-            clean.contains("snapshot_create") -> "snapshot_create"
-            clean.contains("snapshot_restore") -> "snapshot_restore"
-            clean.contains("inspect_media") || clean.contains("media_info") -> "inspect_media"
-            clean.contains("web_fetch") || clean.contains("fetch_url") -> "web_fetch"
-            else -> clean
+            messages.removeAt(1); if (messages.size > 4) messages.removeAt(1); guard++
         }
     }
 
     private fun parseToolCall(text: String, allowed: Set<String>): Pair<String, JSONObject>? {
-        // 1. JSON standard
         for (raw in extractJson(text)) {
             try {
                 val obj = JSONObject(raw)
@@ -298,15 +235,10 @@ $attInfo
                 if (rawName.isBlank()) continue
                 val toolName = aliasTool(rawName)
                 if (toolName !in allowed) continue
-                val args = obj.optJSONObject("args")
-                    ?: obj.optJSONObject("arguments")
-                    ?: obj.optJSONObject("parameters")
-                    ?: JSONObject()
+                val args = obj.optJSONObject("args") ?: obj.optJSONObject("arguments") ?: obj.optJSONObject("parameters") ?: JSONObject()
                 return toolName to args
             } catch (_: Exception) {}
         }
-
-        // 2. Fallback <tool_call> / format XML
         if (text.contains("<tool_call>", true)) {
             val mTool = Regex("<tool_call>\\s*([a-zA-Z0-9_]+)").find(text)
             val rawName = mTool?.groupValues?.getOrNull(1) ?: ""
@@ -314,31 +246,42 @@ $attInfo
             if (toolName in allowed) {
                 val args = JSONObject()
                 val cmdMatch = Regex("\"command\"\\s*:\\s*\"([^\"]+)\"").find(text)
-                if (cmdMatch != null) {
-                    args.put("command", cmdMatch.groupValues[1])
-                } else {
-                    // Extraire un éventuel JSON dans le texte
-                    val jsonCandidate = extractJson(text).firstOrNull()
-                    if (jsonCandidate != null) {
-                        try {
-                            val j = JSONObject(jsonCandidate)
-                            val it = j.keys()
-                            while (it.hasNext()) {
-                                val k = it.next()
-                                args.put(k, j.opt(k))
-                            }
-                        } catch (_: Exception) {}
-                    }
+                if (cmdMatch != null) args.put("command", cmdMatch.groupValues[1])
+                else {
+                    val jc = extractJson(text).firstOrNull()
+                    if (jc != null) try { val j = JSONObject(jc); val it = j.keys(); while (it.hasNext()) { val k = it.next(); args.put(k, j.opt(k)) } } catch (_: Exception) {}
                 }
                 if (toolName == "run_shell" && !args.has("command")) {
-                    val afterTag = text.substringAfter(">", "").trim()
-                    if (afterTag.isNotBlank()) args.put("command", afterTag.take(300))
+                    val after = text.substringAfter(">", "").trim()
+                    if (after.isNotBlank()) args.put("command", after.take(300))
                 }
                 return toolName to args
             }
         }
-
         return null
+    }
+
+    private fun aliasTool(name: String): String {
+        val c = name.trim().lowercase()
+        return when {
+            c.contains("shell") || c.contains("bash") || c.contains("terminal") || c.contains("exec") -> "run_shell"
+            c.contains("write_file") || c.contains("create_file") || c.contains("save_file") -> "write_file"
+            c.contains("edit_file") || c.contains("replace") || c.contains("patch") -> "edit_file"
+            c.contains("read_file") || c == "cat" -> "read_file"
+            c.contains("list_files") || c == "ls" || c.contains("list_dir") -> "list_files"
+            c.contains("delete") || c.contains("remove") -> "delete_file"
+            c.contains("rename") || c.contains("move") -> "rename_file"
+            c.contains("copy") -> "copy_file"
+            c.contains("verify") || c.contains("test_app") || c.contains("run_test") -> "run_verify"
+            c.contains("grep") || c.contains("search_workspace") -> "grep_workspace"
+            c.contains("snapshot_create") -> "snapshot_create"
+            c.contains("snapshot_restore") -> "snapshot_restore"
+            c.contains("inspect_media") || c.contains("media_info") -> "inspect_media"
+            c.contains("web_fetch") || c.contains("fetch_url") -> "web_fetch"
+            c.contains("web_search") || c.contains("search_web") -> "web_search"
+            c.contains("wiki") -> "wikipedia_search"
+            else -> c
+        }
     }
 
     private fun extractJson(text: String): List<String> {
@@ -346,15 +289,10 @@ $attInfo
         var depth = 0; var start = -1; var inStr = false; var esc = false
         for (i in text.indices) {
             val c = text[i]
-            if (inStr) {
-                if (esc) esc = false else if (c == '\\') esc = true else if (c == '"') inStr = false
-                continue
-            }
+            if (inStr) { if (esc) esc = false else if (c == '\\') esc = true else if (c == '"') inStr = false; continue }
             if (c == '"') { inStr = true; continue }
             if (c == '{') { if (depth == 0) start = i; depth++ }
-            else if (c == '}') {
-                if (depth > 0) { depth--; if (depth == 0 && start >= 0) { result.add(text.substring(start, i + 1)); start = -1 } }
-            }
+            else if (c == '}') { if (depth > 0) { depth--; if (depth == 0 && start >= 0) { result.add(text.substring(start, i + 1)); start = -1 } } }
         }
         return result
     }
