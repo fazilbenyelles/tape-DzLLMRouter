@@ -123,18 +123,23 @@ class ToolExecutor(
     }
 
     private fun replaceFirstN(text: String, find: String, replace: String, n: Int): String {
-        var result = text; var remaining = n; var idx = result.indexOf(find)
+        var result = text
+        var remaining = n
+        var idx = result.indexOf(find)
         while (idx >= 0 && remaining > 0) {
             result = result.substring(0, idx) + replace + result.substring(idx + find.length)
-            idx = result.indexOf(find, idx + replace.length); remaining--
+            idx = result.indexOf(find, idx + replace.length)
+            remaining--
         }
         return result
     }
 
     private fun readFile(path: String, offset: Int, limit: Int): String {
         if (path.isBlank()) return "ERREUR: chemin vide"
-        val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable: $path"
-        val lines = f.readLines(Charsets.UTF_8); val total = lines.size
+        val f = resolve(path)
+        if (!f.exists()) return "ERREUR: fichier introuvable: $path"
+        val lines = f.readLines(Charsets.UTF_8)
+        val total = lines.size
         if (total == 0) return "(fichier vide)"
         val start = offset.coerceIn(0, maxOf(0, total - 1))
         val end = minOf(total, start + limit.coerceIn(1, 400))
@@ -162,17 +167,24 @@ class ToolExecutor(
     }
 
     private fun renameFile(from: String, to: String): String {
-        val src = resolve(from); val dst = resolve(to)
+        val src = resolve(from)
+        val dst = resolve(to)
         if (!src.exists()) return "ERREUR: source introuvable: $from"
         dst.parentFile?.mkdirs()
         return if (src.renameTo(dst)) "Renommé: $from -> $to" else "ERREUR renommage"
     }
 
     private fun copyFile(from: String, to: String): String {
-        val src = resolve(from); val dst = resolve(to)
+        val src = resolve(from)
+        val dst = resolve(to)
         if (!src.exists()) return "ERREUR: source introuvable: $from"
         dst.parentFile?.mkdirs()
-        return try { src.copyTo(dst, overwrite = true); "Copié: $from -> $to" } catch (e: Exception) { "ERREUR copie: ${e.message}" }
+        return try {
+            src.copyTo(dst, overwrite = true)
+            "Copié: $from -> $to"
+        } catch (e: Exception) {
+            "ERREUR copie: ${e.message}"
+        }
     }
 
     private fun inspectMedia(path: String): String {
@@ -182,8 +194,13 @@ class ToolExecutor(
         if (target.isDirectory) {
             val files = target.listFiles()?.filter { it.isFile }?.take(30) ?: emptyList()
             if (files.isEmpty()) return "(dossier vide)"
-            files.forEach { f -> sb.appendLine(workspaceManager.inspectFile(f)); sb.appendLine() }
-        } else sb.appendLine(workspaceManager.inspectFile(target))
+            files.forEach { f ->
+                sb.appendLine(workspaceManager.inspectFile(f))
+                sb.appendLine()
+            }
+        } else {
+            sb.appendLine(workspaceManager.inspectFile(target))
+        }
         return trunc(sb.toString(), 4000)
     }
 
@@ -191,17 +208,26 @@ class ToolExecutor(
         if (pattern.isBlank()) return "ERREUR: motif vide"
         val root = if (path.isBlank()) workspace else resolve(path)
         if (!root.exists()) return "ERREUR: dossier introuvable"
-        val regex = try { Regex(pattern, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)) } catch (e: Exception) { return "ERREUR regex: ${e.message}" }
-        val results = mutableListOf<String>(); var filesScanned = 0
+        val regex = try {
+            Regex(pattern, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE))
+        } catch (e: Exception) {
+            return "ERREUR regex: ${e.message}"
+        }
+        val results = mutableListOf<String>()
+        var filesScanned = 0
         root.walkTopDown().maxDepth(8).forEach { f ->
             if (results.size < 80 && f.isFile && !f.name.startsWith(".") && f.length() < 512_000) {
                 val rel = f.relativeTo(workspace).path
                 if (!rel.startsWith(".snapshots") && !f.name.endsWith(".zip")) {
                     try {
                         filesScanned++
-                        f.useLines { lines -> lines.forEachIndexed { idx, line ->
-                            if (results.size < 80 && regex.containsMatchIn(line)) results.add("$rel:${idx + 1}: ${line.take(180)}")
-                        } }
+                        f.useLines { lines ->
+                            lines.forEachIndexed { idx, line ->
+                                if (results.size < 80 && regex.containsMatchIn(line)) {
+                                    results.add("$rel:${idx + 1}: ${line.take(180)}")
+                                }
+                            }
+                        }
                     } catch (_: Exception) {}
                 }
             }
@@ -230,20 +256,20 @@ class ToolExecutor(
     }
 
     private fun snapshotRestore(name: String): String {
-    val snap = (
-        if (name.isBlank() || name == "latest") {
-            snapshotsDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
-        } else {
-            snapshotsDir.listFiles()?.firstOrNull { it.isDirectory && it.name.contains(name) }
+        val snap: File = (
+            if (name.isBlank() || name == "latest") {
+                snapshotsDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+            } else {
+                snapshotsDir.listFiles()?.firstOrNull { it.isDirectory && it.name.contains(name) }
+            }
+        ) ?: return "ERREUR: snapshot introuvable"
+
+        workspace.listFiles()?.forEach { f ->
+            val rel = f.relativeTo(workspace).path
+            if (!rel.startsWith(".snapshots")) {
+                if (f.isDirectory) f.deleteRecursively() else f.delete()
+            }
         }
-    ) ?: return "ERREUR: snapshot introuvable"
-    workspace.listFiles()?.forEach { f ->
-        val rel = f.relativeTo(workspace).path
-        if (!rel.startsWith(".snapshots")) { if (f.isDirectory) f.deleteRecursively() else f.delete() }
-    }
-    copyRaw(snap, workspace)
-    return "Restauré depuis ${snap.name}"
-}
         copyRaw(snap, workspace)
         return "Restauré depuis ${snap.name}"
     }
@@ -271,7 +297,9 @@ class ToolExecutor(
                 if (f.isFile && f != zipFile) {
                     val rel = f.relativeTo(target).path
                     if (!rel.startsWith(".snapshots") && !f.name.endsWith(".zip")) {
-                        zos.putNextEntry(ZipEntry(rel)); f.inputStream().use { it.copyTo(zos) }; zos.closeEntry()
+                        zos.putNextEntry(ZipEntry(rel))
+                        f.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
                     }
                 }
             }
@@ -288,7 +316,9 @@ class ToolExecutor(
                 if (!resp.isSuccessful) return "HTTP ${resp.code}"
                 resp.body?.string() ?: ""
             }
-        } catch (e: Exception) { "ERREUR réseau: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR réseau: ${e.message}"
+        }
     }
 
     private fun webFetch(url: String): String {
@@ -323,7 +353,9 @@ class ToolExecutor(
                 }
             }
             sb.toString().ifBlank { "Aucun résultat pour: $query" }
-        } catch (e: Exception) { "ERREUR parsing: ${e.message}\n$body" }
+        } catch (e: Exception) {
+            "ERREUR parsing: ${e.message}\n$body"
+        }
     }
 
     private fun wikiSearch(query: String, lang: String): String {
@@ -338,7 +370,9 @@ class ToolExecutor(
             val title = json.optString("title", query)
             val link = json.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page", "") ?: ""
             "Wikipédia — $title\n\n$extract\n\n$link".trim()
-        } catch (e: Exception) { "ERREUR: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR: ${e.message}"
+        }
     }
 
     private fun weatherTool(city: String, lat: Double, lon: Double): String {
@@ -357,7 +391,9 @@ class ToolExecutor(
                 latitude = r.optDouble("latitude", 0.0)
                 longitude = r.optDouble("longitude", 0.0)
                 displayName = r.optString("name", city) + ", " + r.optString("country", "")
-            } catch (e: Exception) { return "ERREUR geocoding: ${e.message}" }
+            } catch (e: Exception) {
+                return "ERREUR geocoding: ${e.message}"
+            }
         }
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m"
         val body = httpGetText(url)
@@ -369,18 +405,26 @@ class ToolExecutor(
             val wind = current.optDouble("wind_speed_10m", 0.0)
             val hum = current.optInt("relative_humidity_2m", 0)
             "Météo — $displayName\nTempérature: ${"%.1f".format(t)} °C\nCode: $w (${weatherCodeLabel(w)})\nVent: ${"%.1f".format(wind)} km/h\nHumidité: $hum %"
-        } catch (e: Exception) { "ERREUR: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR: ${e.message}"
+        }
     }
 
     private fun weatherCodeLabel(code: Int): String = when (code) {
-        0 -> "Ciel dégagé"; 1, 2, 3 -> "Partiellement nuageux"
-        45, 48 -> "Brouillard"; 51, 53, 55 -> "Bruine"; 61, 63, 65 -> "Pluie"
-        71, 73, 75 -> "Neige"; 80, 81, 82 -> "Averses"; 95, 96, 99 -> "Orage"
+        0 -> "Ciel dégagé"
+        1, 2, 3 -> "Partiellement nuageux"
+        45, 48 -> "Brouillard"
+        51, 53, 55 -> "Bruine"
+        61, 63, 65 -> "Pluie"
+        71, 73, 75 -> "Neige"
+        80, 81, 82 -> "Averses"
+        95, 96, 99 -> "Orage"
         else -> "Inconnu"
     }
 
     private fun currencyTool(from: String, to: String, amount: Double): String {
-        val f = from.uppercase(); val t = to.uppercase()
+        val f = from.uppercase()
+        val t = to.uppercase()
         if (f == t) return "$amount $f = $amount $f"
         val url = "https://api.frankfurter.app/latest?from=$f&to=$t&amount=$amount"
         val body = httpGetText(url)
@@ -389,7 +433,9 @@ class ToolExecutor(
             val json = JSONObject(body)
             val result = json.optJSONObject("rates")?.optDouble(t, 0.0) ?: 0.0
             "%.2f %s = %.2f %s (taux: 1 %s = %.4f %s)".format(amount, f, result, t, f, result / amount, t)
-        } catch (e: Exception) { "ERREUR: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR: ${e.message}"
+        }
     }
 
     private fun httpRequestTool(args: JSONObject): String {
@@ -399,7 +445,13 @@ class ToolExecutor(
         val headers = args.optJSONObject("headers")
         val bodyStr = args.optString("body", "")
         val builder = Request.Builder().url(url)
-        if (headers != null) { val k = headers.keys(); while (k.hasNext()) { val key = k.next(); builder.addHeader(key, headers.optString(key)) } }
+        if (headers != null) {
+            val k = headers.keys()
+            while (k.hasNext()) {
+                val key = k.next()
+                builder.addHeader(key, headers.optString(key))
+            }
+        }
         when (method) {
             "POST" -> builder.post(bodyStr.toRequestBody("application/json".toMediaType()))
             "PUT" -> builder.put(bodyStr.toRequestBody("application/json".toMediaType()))
@@ -411,7 +463,9 @@ class ToolExecutor(
                 val txt = resp.body?.string() ?: ""
                 "[${resp.code}] ${trunc(txt, 4000)}"
             }
-        } catch (e: Exception) { "ERREUR: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR: ${e.message}"
+        }
     }
 
     // ============ UTILS TOOLS ============
@@ -421,12 +475,19 @@ class ToolExecutor(
         return try {
             val v = CalcParser(expr).parse()
             "= $v"
-        } catch (e: Exception) { "ERREUR calc: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR calc: ${e.message}"
+        }
     }
 
     private class CalcParser(private val s: String) {
         private var i = 0
-        fun parse(): Double { val v = expr(); skipWs(); if (i != s.length) throw IllegalArgumentException("Caractère inattendu à $i"); return v }
+        fun parse(): Double {
+            val v = expr()
+            skipWs()
+            if (i != s.length) throw IllegalArgumentException("Caractère inattendu à $i")
+            return v
+        }
         private fun expr(): Double {
             var v = term()
             while (true) {
@@ -458,16 +519,26 @@ class ToolExecutor(
             val c = s[i]
             if (c == '-') { i++; return -factor() }
             if (c == '+') { i++; return factor() }
-            if (c == '(') { i++; val v = expr(); skipWs(); if (i >= s.length || s[i] != ')') throw IllegalArgumentException(") manquant"); i++; return v }
+            if (c == '(') {
+                i++
+                val v = expr()
+                skipWs()
+                if (i >= s.length || s[i] != ')') throw IllegalArgumentException(") manquant")
+                i++
+                return v
+            }
             return number()
         }
         private fun number(): Double {
-            skipWs(); val start = i
+            skipWs()
+            val start = i
             while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
             if (i == start) throw IllegalArgumentException("Nombre attendu à $i")
             return s.substring(start, i).toDouble()
         }
-        private fun skipWs() { while (i < s.length && s[i].isWhitespace()) i++ }
+        private fun skipWs() {
+            while (i < s.length && s[i].isWhitespace()) i++
+        }
     }
 
     private fun regexTest(pattern: String, text: String): String {
@@ -477,7 +548,9 @@ class ToolExecutor(
             val matches = r.findAll(text).take(30).toList()
             if (matches.isEmpty()) "Aucune correspondance"
             else "Trouvé ${matches.size}:\n" + matches.joinToString("\n") { "• ${it.value} (pos ${it.range.first})" }
-        } catch (e: Exception) { "ERREUR regex: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR regex: ${e.message}"
+        }
     }
 
     private fun base64Tool(mode: String, text: String): String {
@@ -486,7 +559,9 @@ class ToolExecutor(
                 "decode" -> String(android.util.Base64.decode(text, android.util.Base64.DEFAULT), Charsets.UTF_8)
                 else -> android.util.Base64.encodeToString(text.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             }
-        } catch (e: Exception) { "ERREUR base64: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR base64: ${e.message}"
+        }
     }
 
     private fun jsonFormat(text: String): String {
@@ -495,7 +570,9 @@ class ToolExecutor(
             val t = text.trim()
             if (t.startsWith("[")) org.json.JSONArray(t).toString(2)
             else JSONObject(t).toString(2)
-        } catch (e: Exception) { "JSON_KO: ${e.message}" }
+        } catch (e: Exception) {
+            "JSON_KO: ${e.message}"
+        }
     }
 
     // ============ CUSTOM HTTP TOOL ============
@@ -507,9 +584,13 @@ class ToolExecutor(
         val method = spec.httpMethod.uppercase().ifBlank { "POST" }
         when (method) {
             "GET" -> {
-                val q = args.keys().asSequence().joinToString("&") { k -> "$k=${java.net.URLEncoder.encode(args.optString(k), "UTF-8")}" }
+                val q = args.keys().asSequence().joinToString("&") { k ->
+                    "$k=${java.net.URLEncoder.encode(args.optString(k), "UTF-8")}"
+                }
                 val finalUrl = if (q.isBlank()) spec.httpUrl else if (spec.httpUrl.contains("?")) "${spec.httpUrl}&$q" else "${spec.httpUrl}?$q"
-                val b2 = Request.Builder().url(finalUrl); spec.httpHeaders.forEach { (k, v) -> b2.addHeader(k, v) }; b2.get()
+                val b2 = Request.Builder().url(finalUrl)
+                spec.httpHeaders.forEach { (k, v) -> b2.addHeader(k, v) }
+                b2.get()
                 val resp = http.newCall(b2.build()).execute()
                 return "[${resp.code}] ${trunc(resp.body?.string() ?: "", 4000)}"
             }
@@ -522,13 +603,18 @@ class ToolExecutor(
                 val txt = resp.body?.string() ?: ""
                 "[${resp.code}] ${trunc(txt, 4000)}"
             }
-        } catch (e: Exception) { "ERREUR custom HTTP: ${e.message}" }
+        } catch (e: Exception) {
+            "ERREUR custom HTTP: ${e.message}"
+        }
     }
 
-    // ============ SHELL / VERIFY (inchangé) ============
+    // ============ SHELL / VERIFY ============
 
     private fun runShell(command: String): String {
-        val normalized = command.replace(Regex("/storage/emulated/0/Android/data/dz\\.llmrouter/files/FazilAgent/?|/sdcard/FazilAgent/?"), "").trim()
+        val normalized = command.replace(
+            Regex("/storage/emulated/0/Android/data/dz\\.llmrouter/files/FazilAgent/?|/sdcard/FazilAgent/?"),
+            ""
+        ).trim()
         val parts = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (parts.isEmpty()) return "ERREUR: commande vide"
         return when (parts[0]) {
@@ -543,11 +629,28 @@ class ToolExecutor(
                 val f = resolve(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: tail <fichier>"))
                 if (!f.exists()) "ERREUR: introuvable" else f.readLines().takeLast(30).joinToString("\n")
             }
-            "mkdir" -> { val t = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: mkdir <dossier>"; resolve(normalizePathArg(t)).mkdirs(); "Dossier créé: $t" }
+            "mkdir" -> {
+                val t = parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: mkdir <dossier>"
+                resolve(normalizePathArg(t)).mkdirs()
+                "Dossier créé: $t"
+            }
             "rm" -> deleteFile(normalizePathArg(parts.drop(1).lastOrNull { !it.startsWith("-") } ?: return "ERREUR: rm <fichier>"))
             "echo" -> parts.drop(1).joinToString(" ")
-            "wc" -> { val f = resolve(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: wc <fichier>")); if (!f.exists()) "ERREUR: introuvable" else "${f.readLines().size} lignes, ${f.length()} octets" }
-            "tree" -> { val sb = StringBuilder(); workspace.walkTopDown().maxDepth(4).forEach { f -> val rel = f.relativeTo(workspace).path; if (!rel.startsWith(".snapshots")) { sb.append("  ".repeat(rel.count { it == '/' })); if (f.isDirectory) sb.appendLine("${f.name}/") else sb.appendLine(f.name) } }; sb.toString().take(4000) }
+            "wc" -> {
+                val f = resolve(normalizePathArg(parts.drop(1).firstOrNull { !it.startsWith("-") } ?: return "ERREUR: wc <fichier>"))
+                if (!f.exists()) "ERREUR: introuvable" else "${f.readLines().size} lignes, ${f.length()} octets"
+            }
+            "tree" -> {
+                val sb = StringBuilder()
+                workspace.walkTopDown().maxDepth(4).forEach { f ->
+                    val rel = f.relativeTo(workspace).path
+                    if (!rel.startsWith(".snapshots")) {
+                        sb.append("  ".repeat(rel.count { it == '/' }))
+                        if (f.isDirectory) sb.appendLine("${f.name}/") else sb.appendLine(f.name)
+                    }
+                }
+                sb.toString().take(4000)
+            }
             else -> "Commande non supportée: ${parts[0]}. Utilise les outils (list_files, read_file, run_verify...)."
         }
     }
@@ -557,8 +660,10 @@ class ToolExecutor(
         val path = args.optString("path", "")
         return when (kind) {
             "html" -> {
-                val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"
-                val content = f.readText(); if (content.isBlank()) return "HTML_KO: fichier vide"
+                val f = resolve(path)
+                if (!f.exists()) return "ERREUR: fichier introuvable $path"
+                val content = f.readText()
+                if (content.isBlank()) return "HTML_KO: fichier vide"
                 val openS = Regex("<script", RegexOption.IGNORE_CASE).findAll(content).count()
                 val closeS = Regex("</script>", RegexOption.IGNORE_CASE).findAll(content).count()
                 val openSt = Regex("<style", RegexOption.IGNORE_CASE).findAll(content).count()
@@ -568,9 +673,31 @@ class ToolExecutor(
                 if (openSt != closeSt) issues.add("balises <style> non équilibrées ($openSt/$closeSt)")
                 if (issues.isNotEmpty()) "HTML_KO: ${issues.joinToString("; ")}" else "HTML_OK: ${content.length} octets"
             }
-            "js" -> { val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"; jsRunner.validateJsSyntax(f.readText()) }
-            "html_run", "run_app" -> { val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"; jsRunner.runHtmlRuntimeCheck(f.readText()) }
-            "json" -> { val f = resolve(path); if (!f.exists()) return "ERREUR: fichier introuvable $path"; try { JSONObject(f.readText()); "JSON_OK" } catch (_: Exception) { try { org.json.JSONArray(f.readText()); "JSON_OK" } catch (e: Exception) { "JSON_KO: ${e.message}" } } }
+            "js" -> {
+                val f = resolve(path)
+                if (!f.exists()) return "ERREUR: fichier introuvable $path"
+                jsRunner.validateJsSyntax(f.readText())
+            }
+            "html_run", "run_app" -> {
+                val f = resolve(path)
+                if (!f.exists()) return "ERREUR: fichier introuvable $path"
+                jsRunner.runHtmlRuntimeCheck(f.readText())
+            }
+            "json" -> {
+                val f = resolve(path)
+                if (!f.exists()) return "ERREUR: fichier introuvable $path"
+                try {
+                    JSONObject(f.readText())
+                    "JSON_OK"
+                } catch (_: Exception) {
+                    try {
+                        org.json.JSONArray(f.readText())
+                        "JSON_OK"
+                    } catch (e: Exception) {
+                        "JSON_KO: ${e.message}"
+                    }
+                }
+            }
             "js_code" -> jsRunner.validateJsSyntax(args.optString("code", ""))
             else -> "Type inconnu: $kind (html, js, html_run, json, js_code)"
         }
