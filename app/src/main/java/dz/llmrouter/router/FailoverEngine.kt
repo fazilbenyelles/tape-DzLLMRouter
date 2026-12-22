@@ -35,14 +35,16 @@ class FailoverEngine(
     private data class VisionSpec(val providerId: String, val apiModelId: String, val label: String)
 
     private val visionSpecs = listOf(
+        VisionSpec("agnes", "agnes-3.0-flash", "Agnes 3.0 Flash (Vision)"),
+        VisionSpec("agnes", "agnes-2.5-flash", "Agnes 2.5 Flash (Vision)"),
         VisionSpec("google_ai", "gemini-2.0-flash", "Gemini 2.0 Flash (Vision)"),
         VisionSpec("google_ai", "gemini-2.5-flash", "Gemini 2.5 Flash (Vision)"),
         VisionSpec("openrouter", "google/gemini-2.0-flash-exp:free", "Gemini 2.0 Flash Free (OpenRouter)"),
-        VisionSpec("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free", "Llama 3.2 Vision Free"),
         VisionSpec("groq", "llama-3.2-11b-vision-preview", "Llama 3.2 Vision (Groq)")
     )
 
     private fun preferredStaticApiIds(providerId: String): List<String> = when (providerId) {
+        "agnes" -> listOf("agnes-3.0-flash", "agnes-2.5-flash", "agnes-3.0-pro", "agnes-2.5-pro", "agnes-2.0-flash")
         "google_ai" -> listOf("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro")
         "groq" -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b")
         "openrouter" -> listOf("openrouter/free", "meta-llama/llama-3.3-70b-instruct:free", "deepseek/deepseek-r1:free")
@@ -55,6 +57,7 @@ class FailoverEngine(
     }
 
     private fun testFallbackModel(providerId: String): String = when (providerId) {
+        "agnes" -> "agnes-2.5-flash"
         "google_ai" -> "gemini-2.0-flash"
         "groq" -> "llama-3.1-8b-instant"
         "openrouter" -> "openrouter/free"
@@ -79,7 +82,7 @@ class FailoverEngine(
         if (candidates.isEmpty()) {
             return FailoverResult(
                 "none", "Aucun", "none", "Aucun", "", 0,
-                "Aucun modèle disponible. Ajoute une clé dans « Mes clés » (et clique Reset CD si besoin)."
+                "Aucun modèle disponible. Ajoute une clé dans « Mes clés »."
             )
         }
 
@@ -254,10 +257,6 @@ class FailoverEngine(
                 )
                 result.add(ai)
             }
-            val poll = DefaultProviders.find("pollinations")
-            if (poll != null && poll.baseUrl.isNotBlank()) {
-                result.add(DefaultModels.dynamicModel("pollinations", "openai"))
-            }
             if (result.isNotEmpty()) return result.distinctBy { it.id }
         }
 
@@ -281,14 +280,14 @@ class FailoverEngine(
             result.addAll(ordered.take(3))
         }
 
-        // 2. Pollinations (sans clé)
+        // 2. Pollinations
         val poll = DefaultProviders.find("pollinations")
         if (poll != null && poll.baseUrl.isNotBlank()) {
             val static = DefaultModels.list.filter { it.providerId == "pollinations" }
             result.addAll(sortModelsForProvider("pollinations", static).take(2))
         }
 
-        // 3. Modèles synchronisés Kilo / OVH / Aihorde uniquement si déjà sync
+        // 3. Modèles synchronisés sans clé
         for (pid in listOf("kilo", "ovh", "aihorde")) {
             val synced = repo.getSyncedModels(pid).map { DefaultModels.dynamicModel(pid, it) }
             if (synced.isNotEmpty()) result.addAll(sortModelsForProvider(pid, synced).take(2))
