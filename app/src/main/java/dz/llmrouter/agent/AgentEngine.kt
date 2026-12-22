@@ -62,6 +62,14 @@ IMPORTS: imports/ (fichiers/images/vidéos envoyés par l'utilisateur)
 OUTILS ACTIVÉS (${enabled.size}/${toolLib.allTools().size}) :
 $toolLines
 
+CAPACITÉS MULTIMODALES (Agnes AI & consorts) :
+- Si le modèle actif est Agnes (agnes-3.0-flash / agnes-2.5-flash), tu peux tirer parti de :
+  * tool calling natif (format JSON strict ci-dessous)
+  * vision image et vidéo (déjà transmise par l'application)
+  * raisonnement long et planification multi-étapes
+- Pour une image jointe : décris-la, extrais le texte éventuel (OCR) ou reproduis le rendu en HTML/Canvas.
+- Pour une vidéo jointe : une image clé est extraite automatiquement ; demande `inspect_media` si besoin.
+
 FORMAT STRICT (obligatoire, sans balises XML) :
 {"tool":"write_file","args":{"path":"snake/index.html","content":"..."}}
 - Un seul outil par étape.
