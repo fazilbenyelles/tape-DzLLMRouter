@@ -86,7 +86,6 @@ object DefaultProviders {
         p("llmtr", "LLMTR", "L", 0xFF16A34A, "", "Free models and limits depend on the provider.", "https://llmtr.com", true, 60),
         p("gizmo", "Gizmo", "G", 0xFF0284C7, "", "Free models and limits depend on the provider.", "https://gizmo.ai", true, 61),
         p("agnes", "Agnes AI", "A", 0xFF6D28D9, "https://apihub.agnes-ai.com/v1/", "Multimodal gratuit · texte, image, vidéo, agent + outils", "https://agnes-ai.com", true, 0),
-        p("agnes", "Agnes AI", "A", 0xFF6D28D9, "https://apihub.agnes-ai.com/v1/", "Multimodal gratuit · texte, image, vidéo, agent + outils", "https://agnes-ai.com", true, 0),
 
         // === Providers sans clé ===
         p("pollinations", "Pollinations", "P", 0xFF10B981, "https://text.pollinations.ai/openai", "Toujours gratuit · sans clé · endpoint OpenAI", "https://pollinations.ai", false, 100),
@@ -144,7 +143,7 @@ object DefaultModels {
         // ===== GitHub Models =====
         AiModel("github_gpt4o", "GPT-4o (GitHub Models)", "github", "github", "Frontier", listOf("outils", "vision"), "gpt-4o"),
 
-        // ===== DeepSeek / Together / HF =====
+        // ===== DeepSeek / Together =====
         AiModel("deepseek_chat", "DeepSeek Chat", "deepseek", "deepseek", "Large", listOf("outils"), "deepseek-chat"),
         AiModel("deepseek_reasoner", "DeepSeek Reasoner", "deepseek", "deepseek", "Frontier", listOf("raisonnement"), "deepseek-reasoner"),
         AiModel("together_llama33", "Llama 3.3 70B (Together)", "together", "together", "Large", listOf("outils"), "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
