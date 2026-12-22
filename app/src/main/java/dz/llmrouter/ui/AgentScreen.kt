@@ -948,4 +948,320 @@ private fun SessionsPanel(
     }
     val grouped = remember(filtered) { groupSessionsByDate(filtered) }
 
-    Column
+    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
+            Text("Historique (${sessions.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Rechercher dans l'historique…", color = ClaudeMuted, fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, null, tint = ClaudeMuted) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        if (filtered.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (query.isNotBlank()) "Aucun résultat pour « $query »" else "Aucune session.",
+                    color = ClaudeMuted
+                )
+            }
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                grouped.forEach { (groupLabel, list) ->
+                    item(key = "h_$groupLabel") {
+                        Text(
+                            groupLabel.uppercase(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ClaudeMuted,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+                        )
+                    }
+                    items(list, key = { it.id }) { s ->
+                        SessionCard(
+                            s = s,
+                            onOpen = { onOpen(s) },
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(history.exportSession(s.id)))
+                                Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show()
+                            },
+                            onDelete = { history.deleteSession(s.id); onRefresh() }
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionCard(
+    s: AgentSession,
+    onOpen: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val statusColor = when (s.status) {
+        "done" -> ClaudeSuccess
+        "error" -> ClaudeError
+        "cancelled" -> ClaudeWarn
+        "plan" -> Color(0xFF0EA5E9)
+        else -> ClaudeMuted
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ClaudeSurface,
+        border = BorderStroke(1.dp, ClaudeBorder),
+        modifier = Modifier.fillMaxWidth().clickable { onOpen() }
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    s.title,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = ClaudeText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    s.status.uppercase(),
+                    fontSize = 9.sp,
+                    color = statusColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Schedule, null, tint = ClaudeMuted, modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "${formatClaudeDate(s.updatedAt)} · ${s.eventCount} étapes · ${s.modelId}",
+                    fontSize = 11.sp,
+                    color = ClaudeMuted
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onOpen, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text("Ouvrir", color = ClaudeAccent, fontSize = 12.sp)
+                }
+                TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text("Copier", color = ClaudeMuted, fontSize = 12.sp)
+                }
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text("Supprimer", color = ClaudeError, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HealthPanel(health: List<ProviderHealth>, onRefresh: () -> Unit, onBack: () -> Unit, repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope) {
+    var testing by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
+            Text("Santé des fournisseurs", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
+            TextButton(onClick = { repo.clearCooldowns(); onRefresh() }) { Text("Reset cooldowns", color = ClaudeAccent) }
+        }
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(health, key = { it.providerId }) { h ->
+                Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(h.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ClaudeText, modifier = Modifier.weight(1f))
+                            if (h.cooldownRemainingSec > 0) Text("CD ${h.cooldownRemainingSec}s", fontSize = 11.sp, color = ClaudeWarn)
+                        }
+                        Text("req ${h.requests} · ok ${h.successes} · ko ${h.failures} · ~${h.tokens} tok", fontSize = 11.sp, color = ClaudeMuted)
+                        if (h.lastError.isNotBlank()) Text("erreur: ${h.lastError.take(100)}", fontSize = 10.sp, color = ClaudeError)
+                        TextButton(enabled = testing != h.providerId, onClick = {
+                            testing = h.providerId
+                            scope.launch { withContext(Dispatchers.IO) { engine.testProvider(h.providerId) }; testing = null; onRefresh() }
+                        }) { Text(if (testing == h.providerId) "Test…" else "Tester", color = ClaudeAccent) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeysPanel(
+    keys: List<ApiKeyEntry>, context: Context, uriHandler: androidx.compose.ui.platform.UriHandler,
+    repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope,
+    onRefresh: () -> Unit, onAddKey: () -> Unit, onBack: () -> Unit
+) {
+    var testingId by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
+            Text("Mes clés (${keys.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
+            Button(onClick = onAddKey, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = ClaudeText)) { Text("+ Ajouter", fontSize = 13.sp, color = Color.White) }
+        }
+        if (keys.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Aucune clé. Ajoutez Agnes AI, Google AI Studio, Groq, OpenRouter…", color = ClaudeMuted, modifier = Modifier.padding(24.dp)) }
+        } else {
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(keys, key = { it.id }) { k ->
+                    val cd = repo.cooldownRemainingSec(k.id)
+                    val p = DefaultProviders.find(k.providerId)
+                    Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Color(p?.color ?: 0xFF6B7280)), contentAlignment = Alignment.Center) {
+                                    Text(p?.badge ?: "?", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text("${p?.name ?: k.providerId} · ${k.label}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ClaudeText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (cd > 0) "CD ${cd}s" else k.status.ifBlank { if (k.enabled) "OK" else "OFF" }, fontSize = 11.sp, color = if (cd > 0) ClaudeWarn else ClaudeSuccess)
+                            }
+                            Text("${repo.maskKey(k.key)} · req ${k.requests} · ok ${k.successes} · ko ${k.failures}", fontSize = 11.sp, color = ClaudeMuted)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(enabled = testingId != k.id, onClick = {
+                                    testingId = k.id
+                                    scope.launch { withContext(Dispatchers.IO) { engine.testKeyById(k.id) }; testingId = null; onRefresh() }
+                                }) { Text(if (testingId == k.id) "Test…" else "Tester", fontSize = 12.sp, color = ClaudeAccent) }
+                                TextButton(onClick = { repo.setKeyEnabled(k.id, !k.enabled); onRefresh() }) { Text(if (k.enabled) "Désactiver" else "Activer", fontSize = 12.sp, color = ClaudeMuted) }
+                                TextButton(onClick = { repo.deleteKey(k.id); onRefresh() }) { Text("Suppr", color = ClaudeError, fontSize = 12.sp) }
+                                Spacer(Modifier.weight(1f))
+                                if (cd > 0) TextButton(onClick = { repo.resetKeyCooldown(k.id); onRefresh() }) { Text("Reset CD", fontSize = 11.sp, color = ClaudeAccent) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.ui.platform.UriHandler, onDismiss: () -> Unit, onAdded: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Provider?>(null) }
+    var apiKey by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf("") }
+
+    val filtered = remember(q) {
+        if (q.isBlank()) DefaultProviders.list
+        else DefaultProviders.list.filter { it.name.contains(q, true) || it.description.contains(q, true) || it.id.contains(q, true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (selected == null) "Choisir un fournisseur" else "Ajouter une clé") },
+        text = {
+            if (selected == null) {
+                Column {
+                    OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Rechercher…") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(Modifier.height(360.dp)) {
+                        items(filtered) { p ->
+                            val count = repo.listKeys(p.id).size
+                            Row(Modifier.fillMaxWidth().clickable { selected = p; apiKey = ""; label = "Clé ${p.name}" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(p.color)), contentAlignment = Alignment.Center) {
+                                    Text(p.badge, color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = ClaudeText)
+                                    Text(p.description.take(70), fontSize = 11.sp, color = ClaudeMuted)
+                                }
+                                if (count > 0) Text("$count", fontSize = 11.sp, color = ClaudeSuccess, fontWeight = FontWeight.Bold)
+                            }
+                            HorizontalDivider(color = ClaudeBorder)
+                        }
+                    }
+                }
+            } else {
+                val p = selected!!
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(p.color)), contentAlignment = Alignment.Center) {
+                            Text(p.badge, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(p.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ClaudeText)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (p.freeKeyUrl.isNotBlank()) {
+                        Text("Lien pour obtenir la clé :", fontSize = 12.sp, color = ClaudeMuted)
+                        Text(p.freeKeyUrl, color = ClaudeAccent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.clickable { uriHandler.openUri(p.freeKeyUrl) })
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(onClick = { uriHandler.openUri(p.freeKeyUrl) }, shape = RoundedCornerShape(10.dp)) {
+                            Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Ouvrir dans le navigateur", fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Clé API", fontSize = 12.sp) }, placeholder = { Text(if (p.id == "google_ai") "AIza…" else "Collez votre clé") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Libellé (ex: perso, boulot)", fontSize = 12.sp) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Vous pouvez ajouter plusieurs clés pour le même fournisseur (rotation automatique).", fontSize = 10.sp, color = ClaudeMuted)
+                }
+            }
+        },
+        confirmButton = {
+            if (selected != null) {
+                Button(enabled = apiKey.isNotBlank(), onClick = {
+                    repo.addKey(selected!!.id, apiKey.trim(), label.trim().ifBlank { "Clé ${selected!!.name}" })
+                    onAdded()
+                }) { Text("Ajouter la clé") }
+            }
+        },
+        dismissButton = {
+            Row {
+                if (selected != null) TextButton(onClick = { selected = null }) { Text("Retour") }
+                TextButton(onClick = onDismiss) { Text("Fermer") }
+            }
+        }
+    )
+}
+
+private fun formatClaudeDate(ts: Long): String =
+    if (ts <= 0) "—" else SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(ts))
+
+private fun groupSessionsByDate(sessions: List<AgentSession>): Map<String, List<AgentSession>> {
+    val now = System.currentTimeMillis()
+    val dayMs = 86_400_000L
+    val todayStart = now - (now % dayMs)
+    val yesterdayStart = todayStart - dayMs
+    val weekStart = todayStart - 7 * dayMs
+    val monthStart = todayStart - 30 * dayMs
+
+    val groups = LinkedHashMap<String, MutableList<AgentSession>>()
+    groups["Aujourd'hui"] = mutableListOf()
+    groups["Hier"] = mutableListOf()
+    groups["Cette semaine"] = mutableListOf()
+    groups["Ce mois"] = mutableListOf()
+    groups["Plus ancien"] = mutableListOf()
+
+    sessions.forEach { s ->
+        when {
+            s.updatedAt >= todayStart -> groups["Aujourd'hui"]?.add(s)
+            s.updatedAt >= yesterdayStart -> groups["Hier"]?.add(s)
+            s.updatedAt >= weekStart -> groups["Cette semaine"]?.add(s)
+            s.updatedAt >= monthStart -> groups["Ce mois"]?.add(s)
+            else -> groups["Plus ancien"]?.add(s)
+        }
+    }
+    return groups.filterValues { it.isNotEmpty() }
+}
