@@ -88,7 +88,7 @@ class FailoverEngine(
 
         val attempts = mutableListOf<String>()
         var lastError = "Échec"
-        val maxTotalAttempts = if (explicit) 4 else 12
+        val maxTotalAttempts = if (explicit) 8 else 20
         var totalAttempts = 0
 
         for (model in candidates) {
@@ -106,7 +106,7 @@ class FailoverEngine(
                     else "${provider.name}: aucune clé active"
                     attempts.add(msg); lastError = msg; continue
                 }
-                else -> activeKeys.take(2)
+                else -> activeKeys.take(4)
             }
 
             for (entry in toTry) {
@@ -270,7 +270,6 @@ class FailoverEngine(
 
         val providersSorted = DefaultProviders.list.sortedBy { it.priority }
 
-        // 1. Fournisseurs avec clés actives
         for (p in providersSorted) {
             if (!p.requiresKey || p.id == "custom") continue
             if (repo.getActiveKeysForProvider(p.id).isEmpty()) continue
@@ -280,14 +279,12 @@ class FailoverEngine(
             result.addAll(ordered.take(3))
         }
 
-        // 2. Pollinations
         val poll = DefaultProviders.find("pollinations")
         if (poll != null && poll.baseUrl.isNotBlank()) {
             val static = DefaultModels.list.filter { it.providerId == "pollinations" }
             result.addAll(sortModelsForProvider("pollinations", static).take(2))
         }
 
-        // 3. Modèles synchronisés sans clé
         for (pid in listOf("kilo", "ovh", "aihorde")) {
             val synced = repo.getSyncedModels(pid).map { DefaultModels.dynamicModel(pid, it) }
             if (synced.isNotEmpty()) result.addAll(sortModelsForProvider(pid, synced).take(2))
