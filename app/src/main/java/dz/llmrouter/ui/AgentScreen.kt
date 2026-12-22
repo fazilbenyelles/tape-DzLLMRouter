@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,12 +55,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.resume
 
 private val ClaudeBg = Color(0xFFFAF9F5)
@@ -77,12 +81,28 @@ private val ClaudeWarn = Color(0xFFB26A00)
 data class UiAttachment(val name: String, val path: String, val kind: String, val mime: String)
 data class ConfirmationRequest(val tool: String, val args: JSONObject, val cont: CancellableContinuation<Boolean>)
 
+class AgentTask(
+    val id: String,
+    val goal: String,
+    val modelId: String,
+    val startedAt: Long,
+    val events: SnapshotStateList<AgentEvent> = mutableStateListOf(),
+    val running: MutableState<Boolean> = mutableStateOf(true),
+    val status: MutableState<String> = mutableStateOf("running"),
+    var sessionId: String? = null,
+    var job: Job? = null,
+    var agent: AgentEngine? = null
+)
+
 class ConfirmationBridge {
     var pending by mutableStateOf<ConfirmationRequest?>(null)
+    private val mutex = Mutex()
 
     suspend fun confirm(tool: String, args: JSONObject): Boolean {
-        return suspendCancellableCoroutine { cont ->
-            pending = ConfirmationRequest(tool, args, cont)
+        return mutex.withLock {
+            suspendCancellableCoroutine { cont ->
+                pending = ConfirmationRequest(tool, args, cont)
+            }
         }
     }
 
@@ -105,11 +125,6 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     val history = remember { AgentHistory(context) }
     val projectConfig = remember { ProjectConfig(context) }
     val confirmationBridge = remember { ConfirmationBridge() }
-    val agent = remember {
-        AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
-            confirmationBridge.confirm(t, a)
-        }
-    }
 
     var panel by remember { mutableStateOf(0) }
     var tab by remember { mutableStateOf(0) }
@@ -124,9 +139,12 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     var showPublishDialog by remember { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<File?>(null) }
     var goal by remember { mutableStateOf("") }
-    var running by remember { mutableStateOf(false) }
-    var currentSessionId by remember { mutableStateOf<String?>(null) }
-    val events = remember { mutableStateListOf<AgentEvent>() }
+    var currentWorkMode by remember { mutableStateOf(projectConfig.workMode) }
+    var currentProjectType by remember { mutableStateOf(projectConfig.projectType) }
+    var projectName by remember { mutableStateOf(projectConfig.projectName) }
+    val pendingAttachments = remember { mutableStateListOf<UiAttachment>() }
+    val tasks = remember { mutableStateListOf<AgentTask>() }
+    var activeTaskId by remember { mutableStateOf<String?>(null) }
     val expanded = remember { mutableStateMapOf<Long, Boolean>() }
     var sessions by remember { mutableStateOf(listOf<AgentSession>()) }
     var sessionsTick by remember { mutableStateOf(0) }
@@ -136,17 +154,32 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     var keysTick by remember { mutableStateOf(0) }
     var workspaceFiles by remember { mutableStateOf(listOf<File>()) }
     var filesTick by remember { mutableStateOf(0) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var currentWorkMode by remember { mutableStateOf(projectConfig.workMode) }
-    var currentProjectType by remember { mutableStateOf(projectConfig.projectType) }
-    var projectName by remember { mutableStateOf(projectConfig.projectName) }
-    val pendingAttachments = remember { mutableStateListOf<UiAttachment>() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    val activeTask = tasks.firstOrNull { it.id == activeTaskId }
+    val anyTaskRunning = tasks.any { it.running.value }
 
     fun refreshStatus() {
         storageOk = ws.isReady()
         fileCount = ws.countFiles()
+    }
+
+    fun refreshFiles() {
+        scope.launch {
+            workspaceFiles = withContext(Dispatchers.IO) {
+                ws.root.walkTopDown()
+                    .filter { it.isFile && !it.relativeTo(ws.root).path.startsWith(".snapshots") }
+                    .sortedBy { it.relativeTo(ws.root).path }
+                    .take(200).toList()
+            }
+        }
+    }
+
+    fun isFileChangingTool(title: String): Boolean {
+        return title.contains("write_file") || title.contains("edit_file") ||
+            title.contains("delete_file") || title.contains("rename") ||
+            title.contains("copy") || title.contains("export_zip")
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -170,6 +203,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
 
     LaunchedEffect(Unit) {
         refreshStatus()
+        refreshFiles()
         val prefs = context.getSharedPreferences("agent_ui", Context.MODE_PRIVATE)
         val pending = prefs.getString("pending_imports", "") ?: ""
         if (pending.isNotBlank()) {
@@ -182,73 +216,98 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
         }
     }
 
-    LaunchedEffect(panel, filesTick) {
-        if (panel == 1 || tab == 1) {
-            workspaceFiles = withContext(Dispatchers.IO) {
-                ws.root.walkTopDown()
-                    .filter { it.isFile && !it.relativeTo(ws.root).path.startsWith(".snapshots") }
-                    .sortedBy { it.relativeTo(ws.root).path }
-                    .take(200).toList()
-            }
-        }
+    LaunchedEffect(panel, tab, filesTick) {
+        if (panel == 1 || tab == 1) refreshFiles()
     }
     LaunchedEffect(panel, sessionsTick) { if (panel == 2) sessions = withContext(Dispatchers.IO) { history.listSessions() } }
     LaunchedEffect(panel, healthTick) { if (panel == 3) health = withContext(Dispatchers.IO) { repo.getProviderHealthList() } }
     LaunchedEffect(panel, keysTick) { if (panel == 4) keys = withContext(Dispatchers.IO) { repo.listKeys() } }
-    LaunchedEffect(events.size) { if (events.isNotEmpty()) listState.animateScrollToItem(events.size - 1) }
+    LaunchedEffect(activeTask?.events?.size) {
+        val size = activeTask?.events?.size ?: 0
+        if (size > 0) listState.animateScrollToItem(size - 1)
+    }
 
     fun startAgent() {
-        if (running) return
         val g = goal.trim()
         if (g.isBlank() && pendingAttachments.isEmpty()) return
-        running = true
         val atts = pendingAttachments.map { ChatAttachment(it.path, it.mime, it.kind) }
-        job = scope.launch {
+        val goalText = g.ifBlank { "Analyse et utilise les fichiers joints." }
+
+        val taskId = UUID.randomUUID().toString().take(8)
+        val taskAgent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
+            confirmationBridge.confirm(t, a)
+        }
+
+        val task = AgentTask(
+            id = taskId,
+            goal = goalText,
+            modelId = selectedModelId,
+            startedAt = System.currentTimeMillis(),
+            agent = taskAgent
+        )
+
+        tasks.add(task)
+        activeTaskId = taskId
+        goal = ""
+        pendingAttachments.clear()
+
+        task.job = scope.launch {
             try {
-                agent.runTask(
-                    goalInput = g.ifBlank { "Analyse et utilise les fichiers joints." },
+                taskAgent.runTask(
+                    goalInput = goalText,
                     modelId = selectedModelId,
-                    existingSessionId = currentSessionId,
+                    existingSessionId = null,
                     planOnly = currentWorkMode == WorkMode.PLAN,
                     attachments = atts,
-                    onSession = { s -> currentSessionId = s.id },
-                    onStep = { ev -> events.add(ev) }
+                    onSession = { s -> task.sessionId = s.id },
+                    onStep = { ev ->
+                        task.events.add(ev)
+                        if (ev.role == "observation" && isFileChangingTool(ev.title)) {
+                            refreshFiles()
+                            filesTick++
+                        }
+                    }
                 )
-                pendingAttachments.clear()
+                task.status.value = "done"
             } catch (e: CancellationException) {
-                currentSessionId?.let { sid -> scope.launch { withContext(Dispatchers.IO) { history.setStatus(sid, "cancelled") } } }
-                events.add(AgentEvent(currentSessionId ?: "", events.size, "error", "Annulé", "Annulé.", null))
+                task.status.value = "cancelled"
             } catch (e: Exception) {
-                events.add(AgentEvent(currentSessionId ?: "", events.size, "error", "Exception", e.message ?: "inconnue", null))
+                task.status.value = "error"
+                task.events.add(AgentEvent(taskId, task.events.size, "error", "Exception", e.message ?: "inconnue", null))
             } finally {
-                running = false; job = null; sessionsTick++; refreshStatus(); filesTick++
+                task.running.value = false
+                sessionsTick++
+                refreshStatus()
+                refreshFiles()
             }
         }
     }
 
-    fun cancelAgent() { agent.cancel(); job?.cancel() }
+    fun cancelTask(taskId: String) {
+        val task = tasks.firstOrNull { it.id == taskId } ?: return
+        task.agent?.cancel()
+        task.job?.cancel()
+        task.status.value = "cancelled"
+        task.running.value = false
+        confirmationBridge.resolve(false)
+    }
 
     fun newSession() {
-        if (running) return
-        currentSessionId = null; events.clear(); expanded.clear(); goal = ""; pendingAttachments.clear()
+        activeTaskId = null
+        goal = ""
+        pendingAttachments.clear()
     }
 
     Box(Modifier.fillMaxSize().background(ClaudeBg)) {
         Column(Modifier.fillMaxSize()) {
-            // === Top bar ===
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    when (panel) {
-                        0 -> newSession()
-                        else -> panel = 0
-                    }
-                }) {
+                IconButton(onClick = { if (panel == 0) newSession() else panel = 0 }) {
                     Icon(
                         if (panel == 0) Icons.Default.Add else Icons.AutoMirrored.Filled.ArrowBack,
-                        if (panel == 0) "Nouveau" else "Retour",
+                        if (panel == 0) "Nouvelle tâche" else "Retour",
                         tint = ClaudeText
                     )
                 }
@@ -268,7 +327,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                             null, tint = ClaudeAccent, modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(projectName, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = ClaudeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                        Text(projectName, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = ClaudeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
                         Icon(Icons.Default.KeyboardArrowDown, null, tint = ClaudeMuted, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -286,6 +345,24 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                 }
                 IconButton(onClick = { showMenu = true }) {
                     Icon(Icons.Default.MoreVert, "Menu", tint = ClaudeText)
+                }
+            }
+
+            // Task pills (si plusieurs tâches)
+            if (panel == 0 && tasks.size > 1) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    tasks.forEach { task ->
+                        TaskPill(
+                            task = task,
+                            active = task.id == activeTaskId,
+                            onSelect = { activeTaskId = task.id; tab = 0 },
+                            onCancel = { cancelTask(task.id) },
+                            onRemove = { if (task.id == activeTaskId) activeTaskId = null; tasks.remove(task) }
+                        )
+                    }
                 }
             }
 
@@ -321,15 +398,12 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                         }
                                     }
                                     Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = { }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Search, "Chercher", tint = ClaudeMuted, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { newSession() }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Add, "Nouvelle discussion", tint = ClaudeMuted, modifier = Modifier.size(20.dp))
+                                    if (anyTaskRunning) {
+                                        Text("${tasks.count { it.running.value }} tâche(s) active(s)", fontSize = 11.sp, color = ClaudeAccent, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
 
-                                if (events.isEmpty()) {
+                                if (activeTask == null || activeTask.events.isEmpty()) {
                                     Column(
                                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -343,10 +417,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                         Spacer(Modifier.height(16.dp))
                                         Text("Comment puis-je vous aider ?", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = ClaudeText)
                                         Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            "Mode ${currentWorkMode.title} · ${currentProjectType.title}",
-                                            fontSize = 12.sp, color = ClaudeMuted
-                                        )
+                                        Text("Mode ${currentWorkMode.title} · ${currentProjectType.title}", fontSize = 12.sp, color = ClaudeMuted)
                                     }
                                 } else {
                                     LazyColumn(
@@ -355,9 +426,18 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         item { Spacer(Modifier.height(4.dp)) }
-                                        items(events, key = { it.ts.toString() + "_" + it.index }) { ev ->
+                                        items(activeTask.events, key = { it.ts.toString() + "_" + it.index }) { ev ->
                                             ClaudeEventBlock(ev, expanded[ev.ts] == true) {
                                                 expanded[ev.ts] = !(expanded[ev.ts] ?: false)
+                                            }
+                                        }
+                                        if (activeTask.running.value) {
+                                            item {
+                                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = ClaudeAccent)
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("L'agent travaille…", fontSize = 12.sp, color = ClaudeMuted)
+                                                }
                                             }
                                         }
                                         item { Spacer(Modifier.height(12.dp)) }
@@ -404,7 +484,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
-                                            IconButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, enabled = !running) {
+                                            IconButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
                                                 Icon(Icons.Default.Add, "Joindre", tint = ClaudeText)
                                             }
                                             OutlinedTextField(
@@ -413,7 +493,6 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                                 placeholder = { Text("Écrire un message…", color = ClaudeMuted, fontSize = 14.sp) },
                                                 modifier = Modifier.weight(1f),
                                                 maxLines = 4,
-                                                enabled = !running,
                                                 colors = OutlinedTextFieldDefaults.colors(
                                                     focusedBorderColor = Color.Transparent,
                                                     unfocusedBorderColor = Color.Transparent,
@@ -421,8 +500,11 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                                     unfocusedContainerColor = Color.Transparent
                                                 )
                                             )
-                                            if (running) {
-                                                IconButton(onClick = { cancelAgent() }, modifier = Modifier.size(42.dp).clip(CircleShape).background(ClaudeError)) {
+                                            if (activeTask?.running?.value == true) {
+                                                IconButton(
+                                                    onClick = { activeTaskId?.let { cancelTask(it) } },
+                                                    modifier = Modifier.size(42.dp).clip(CircleShape).background(ClaudeError)
+                                                ) {
                                                     Icon(Icons.Default.Stop, "Stop", tint = Color.White)
                                                 }
                                             } else {
@@ -438,24 +520,39 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                             }
                                         }
                                     }
-                                    if (running) {
+                                    if (anyTaskRunning) {
                                         Spacer(Modifier.height(4.dp))
                                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ClaudeAccent, trackColor = ClaudeBorder)
                                     }
                                 }
                             }
                         } else {
-                            WorkspaceFilesPanel(workspaceFiles, ws, { filesTick++ }, { previewFile = it }) { tab = 0 }
+                            WorkspaceFilesPanel(workspaceFiles, ws, { filesTick++; refreshFiles() }, { previewFile = it }) { tab = 0 }
                         }
                     }
 
                     2 -> SessionsPanel(history, sessions, sessionsTick, { sessionsTick++ }, { s ->
-                        if (running) return@SessionsPanel
-                        currentSessionId = s.id; goal = s.goal; expanded.clear()
+                        activeTaskId = null
+                        goal = s.goal
+                        tab = 0
+                        panel = 0
                         scope.launch {
                             val loaded = withContext(Dispatchers.IO) { history.loadSession(s.id) }
-                            events.clear(); if (loaded != null) events.addAll(loaded.second)
-                            panel = 0; tab = 0
+                            if (loaded != null) {
+                                // display in a read-only "task" view
+                                val task = AgentTask(
+                                    id = UUID.randomUUID().toString().take(8),
+                                    goal = s.goal,
+                                    modelId = s.modelId,
+                                    startedAt = s.createdAt,
+                                    running = mutableStateOf(false),
+                                    status = mutableStateOf(s.status),
+                                    sessionId = s.id
+                                )
+                                task.events.addAll(loaded.second)
+                                tasks.add(task)
+                                activeTaskId = task.id
+                            }
                         }
                     }, { panel = 0 })
                     3 -> HealthPanel(health, { healthTick++ }, { panel = 0 }, repo, engine, scope)
@@ -478,10 +575,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
         if (showWorkModeSheet) {
             WorkModeSheet(
                 current = currentWorkMode,
-                onSelect = { mode ->
-                    currentWorkMode = mode
-                    projectConfig.workMode = mode
-                },
+                onSelect = { mode -> currentWorkMode = mode; projectConfig.workMode = mode },
                 onDismiss = { showWorkModeSheet = false }
             )
         }
@@ -490,24 +584,14 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
             ProjectTypeSheet(
                 current = currentProjectType,
                 projectName = projectName,
-                onSelect = { t ->
-                    currentProjectType = t
-                    projectConfig.projectType = t
-                },
-                onRename = { newName ->
-                    projectName = newName
-                    projectConfig.projectName = newName
-                },
+                onSelect = { t -> currentProjectType = t; projectConfig.projectType = t },
+                onRename = { newName -> projectName = newName; projectConfig.projectName = newName },
                 onDismiss = { showProjectTypeSheet = false }
             )
         }
 
         if (showPublishDialog) {
-            GitHubPublishDialog(
-                config = projectConfig,
-                ws = ws,
-                onDismiss = { showPublishDialog = false }
-            )
+            GitHubPublishDialog(config = projectConfig, ws = ws, onDismiss = { showPublishDialog = false })
         }
 
         if (showModelDialog) {
@@ -560,6 +644,65 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                     TextButton(onClick = { confirmationBridge.resolve(false) }) { Text("Refuser", color = ClaudeError) }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun TaskPill(
+    task: AgentTask,
+    active: Boolean,
+    onSelect: () -> Unit,
+    onCancel: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val bg = when {
+        active -> ClaudeAccent
+        task.running.value -> ClaudeAccent.copy(alpha = 0.2f)
+        task.status.value == "done" -> ClaudeSuccess.copy(alpha = 0.2f)
+        task.status.value == "error" || task.status.value == "cancelled" -> ClaudeError.copy(alpha = 0.2f)
+        else -> ClaudeSurface
+    }
+    val fg = when {
+        active -> Color.White
+        task.running.value -> ClaudeAccent
+        task.status.value == "done" -> ClaudeSuccess
+        task.status.value == "error" || task.status.value == "cancelled" -> ClaudeError
+        else -> ClaudeText
+    }
+
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = bg,
+        border = BorderStroke(1.dp, if (active) ClaudeAccent else ClaudeBorder),
+        modifier = Modifier.clickable { onSelect() }
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (task.running.value) {
+                CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = fg)
+            } else {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(fg))
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                task.goal.take(20),
+                fontSize = 11.sp,
+                color = fg,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 100.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            if (task.running.value) {
+                IconButton(onClick = onCancel, modifier = Modifier.size(20.dp)) {
+                    Icon(Icons.Default.Stop, "Stop", tint = fg, modifier = Modifier.size(14.dp))
+                }
+            } else {
+                IconButton(onClick = onRemove, modifier = Modifier.size(20.dp)) {
+                    Icon(Icons.Default.Close, "Remove", tint = fg, modifier = Modifier.size(14.dp))
+                }
+            }
         }
     }
 }
@@ -787,198 +930,22 @@ private fun PreviewDialog(file: File, ws: LocalWorkspace, onDismiss: () -> Unit,
 }
 
 @Composable
-private fun SessionsPanel(history: AgentHistory, sessions: List<AgentSession>, tick: Int, onRefresh: () -> Unit, onOpen: (AgentSession) -> Unit, onBack: () -> Unit) {
+private fun SessionsPanel(
+    history: AgentHistory,
+    sessions: List<AgentSession>,
+    tick: Int,
+    onRefresh: () -> Unit,
+    onOpen: (AgentSession) -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
-            Text("Historique", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
-        }
-        if (sessions.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Aucune session.", color = ClaudeMuted) }
-        } else {
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(sessions, key = { it.id }) { s ->
-                    Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth().clickable { onOpen(s) }) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(s.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = ClaudeText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(s.status.uppercase(), fontSize = 10.sp, color = when (s.status) { "done" -> ClaudeSuccess; "error" -> ClaudeError; "cancelled" -> ClaudeWarn; else -> ClaudeMuted })
-                            }
-                            Text("${formatClaudeDate(s.updatedAt)} · ${s.eventCount} étapes", fontSize = 11.sp, color = ClaudeMuted)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(onClick = { onOpen(s) }) { Text("Ouvrir", color = ClaudeAccent) }
-                                TextButton(onClick = { clipboard.setText(AnnotatedString(history.exportSession(s.id))); Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show() }) { Text("Copier", color = ClaudeMuted) }
-                                TextButton(onClick = { history.deleteSession(s.id); onRefresh() }) { Text("Supprimer", color = ClaudeError) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(query, sessions) {
+        if (query.isBlank()) sessions
+        else sessions.filter { it.title.contains(query, true) || it.goal.contains(query, true) }
     }
-}
+    val grouped = remember(filtered) { groupSessionsByDate(filtered) }
 
-@Composable
-private fun HealthPanel(health: List<ProviderHealth>, onRefresh: () -> Unit, onBack: () -> Unit, repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope) {
-    var testing by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
-            Text("Santé des fournisseurs", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
-            TextButton(onClick = { repo.clearCooldowns(); onRefresh() }) { Text("Reset cooldowns", color = ClaudeAccent) }
-        }
-        LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(health, key = { it.providerId }) { h ->
-                Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(h.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ClaudeText, modifier = Modifier.weight(1f))
-                            if (h.cooldownRemainingSec > 0) Text("CD ${h.cooldownRemainingSec}s", fontSize = 11.sp, color = ClaudeWarn)
-                        }
-                        Text("req ${h.requests} · ok ${h.successes} · ko ${h.failures} · ~${h.tokens} tok", fontSize = 11.sp, color = ClaudeMuted)
-                        if (h.lastError.isNotBlank()) Text("erreur: ${h.lastError.take(100)}", fontSize = 10.sp, color = ClaudeError)
-                        TextButton(enabled = testing != h.providerId, onClick = {
-                            testing = h.providerId
-                            scope.launch { withContext(Dispatchers.IO) { engine.testProvider(h.providerId) }; testing = null; onRefresh() }
-                        }) { Text(if (testing == h.providerId) "Test…" else "Tester", color = ClaudeAccent) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun KeysPanel(
-    keys: List<ApiKeyEntry>, context: Context, uriHandler: androidx.compose.ui.platform.UriHandler,
-    repo: ProviderRepository, engine: FailoverEngine, scope: kotlinx.coroutines.CoroutineScope,
-    onRefresh: () -> Unit, onAddKey: () -> Unit, onBack: () -> Unit
-) {
-    var testingId by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
-            Text("Mes clés (${keys.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
-            Button(onClick = onAddKey, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = ClaudeText)) { Text("+ Ajouter", fontSize = 13.sp, color = Color.White) }
-        }
-        if (keys.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Aucune clé. Ajoutez Google AI Studio, Groq, OpenRouter…", color = ClaudeMuted, modifier = Modifier.padding(24.dp)) }
-        } else {
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(keys, key = { it.id }) { k ->
-                    val cd = repo.cooldownRemainingSec(k.id)
-                    val p = DefaultProviders.find(k.providerId)
-                    Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Color(p?.color ?: 0xFF6B7280)), contentAlignment = Alignment.Center) {
-                                    Text(p?.badge ?: "?", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Text("${p?.name ?: k.providerId} · ${k.label}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ClaudeText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(if (cd > 0) "CD ${cd}s" else k.status.ifBlank { if (k.enabled) "OK" else "OFF" }, fontSize = 11.sp, color = if (cd > 0) ClaudeWarn else ClaudeSuccess)
-                            }
-                            Text("${repo.maskKey(k.key)} · req ${k.requests} · ok ${k.successes} · ko ${k.failures}", fontSize = 11.sp, color = ClaudeMuted)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(enabled = testingId != k.id, onClick = {
-                                    testingId = k.id
-                                    scope.launch { withContext(Dispatchers.IO) { engine.testKeyById(k.id) }; testingId = null; onRefresh() }
-                                }) { Text(if (testingId == k.id) "Test…" else "Tester", fontSize = 12.sp, color = ClaudeAccent) }
-                                TextButton(onClick = { repo.setKeyEnabled(k.id, !k.enabled); onRefresh() }) { Text(if (k.enabled) "Désactiver" else "Activer", fontSize = 12.sp, color = ClaudeMuted) }
-                                TextButton(onClick = { repo.deleteKey(k.id); onRefresh() }) { Text("Suppr", color = ClaudeError, fontSize = 12.sp) }
-                                Spacer(Modifier.weight(1f))
-                                if (cd > 0) TextButton(onClick = { repo.resetKeyCooldown(k.id); onRefresh() }) { Text("Reset CD", fontSize = 11.sp, color = ClaudeAccent) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.ui.platform.UriHandler, onDismiss: () -> Unit, onAdded: () -> Unit) {
-    var q by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<Provider?>(null) }
-    var apiKey by remember { mutableStateOf("") }
-    var label by remember { mutableStateOf("") }
-
-    val filtered = remember(q) {
-        if (q.isBlank()) DefaultProviders.list
-        else DefaultProviders.list.filter { it.name.contains(q, true) || it.description.contains(q, true) || it.id.contains(q, true) }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (selected == null) "Choisir un fournisseur" else "Ajouter une clé") },
-        text = {
-            if (selected == null) {
-                Column {
-                    OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Rechercher…") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    LazyColumn(Modifier.height(360.dp)) {
-                        items(filtered) { p ->
-                            val count = repo.listKeys(p.id).size
-                            Row(Modifier.fillMaxWidth().clickable { selected = p; apiKey = ""; label = "Clé ${p.name}" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(p.color)), contentAlignment = Alignment.Center) {
-                                    Text(p.badge, color = Color.White, fontWeight = FontWeight.Bold)
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = ClaudeText)
-                                    Text(p.description.take(70), fontSize = 11.sp, color = ClaudeMuted)
-                                }
-                                if (count > 0) Text("$count", fontSize = 11.sp, color = ClaudeSuccess, fontWeight = FontWeight.Bold)
-                            }
-                            HorizontalDivider(color = ClaudeBorder)
-                        }
-                    }
-                }
-            } else {
-                val p = selected!!
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(p.color)), contentAlignment = Alignment.Center) {
-                            Text(p.badge, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Text(p.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ClaudeText)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    if (p.freeKeyUrl.isNotBlank()) {
-                        Text("Lien pour obtenir la clé :", fontSize = 12.sp, color = ClaudeMuted)
-                        Text(p.freeKeyUrl, color = ClaudeAccent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.clickable { uriHandler.openUri(p.freeKeyUrl) })
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedButton(onClick = { uriHandler.openUri(p.freeKeyUrl) }, shape = RoundedCornerShape(10.dp)) {
-                            Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Ouvrir dans le navigateur", fontSize = 13.sp)
-                        }
-                        Spacer(Modifier.height(10.dp))
-                    }
-                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Clé API", fontSize = 12.sp) }, placeholder = { Text(if (p.id == "google_ai") "AIza…" else "Collez votre clé") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Libellé (ex: perso, boulot)", fontSize = 12.sp) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                }
-            }
-        },
-        confirmButton = {
-            if (selected != null) {
-                Button(enabled = apiKey.isNotBlank(), onClick = {
-                    repo.addKey(selected!!.id, apiKey.trim(), label.trim().ifBlank { "Clé ${selected!!.name}" })
-                    onAdded()
-                }) { Text("Ajouter la clé") }
-            }
-        },
-        dismissButton = {
-            Row {
-                if (selected != null) TextButton(onClick = { selected = null }) { Text("Retour") }
-                TextButton(onClick = onDismiss) { Text("Fermer") }
-            }
-        }
-    )
-}
-
-private fun formatClaudeDate(ts: Long): String =
-    if (ts <= 0) "—" else SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(ts))
+    Column
