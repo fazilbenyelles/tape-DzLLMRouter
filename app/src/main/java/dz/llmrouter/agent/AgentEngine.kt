@@ -14,7 +14,10 @@ class AgentEngine(
     private val history: AgentHistory,
     private val toolLib: ToolLibrary,
     private val projectConfig: ProjectConfig,
-    private val confirmTool: suspend (String, JSONObject) -> Boolean = { _, _ -> true }
+    private val confirmTool: suspend (String, JSONObject) -> Boolean = { _, _ -> true },
+    private val pinnedKeyId: String? = null,
+    private val maxSteps: Int = 28,
+    private val depth: Int = 0
 ) {
     @Volatile private var cancelRequested = false
 
@@ -22,22 +25,25 @@ class AgentEngine(
     private val planSafeTools = setOf(
         "engine_status", "list_tools", "list_files", "read_file", "inspect_media",
         "grep_workspace", "web_fetch", "web_search", "wikipedia_search", "weather",
-        "currency", "now", "calc", "uuid", "regex_test", "base64", "json_format"
+        "currency", "now", "calc", "uuid", "regex_test", "base64", "json_format",
+        "list_skills", "read_skill", "github_list_repos", "github_repo_tree", "github_read_file"
     )
     private val destructiveTools = setOf(
         "write_file", "edit_file", "delete_file", "rename_file", "copy_file",
-        "snapshot_restore", "run_shell"
+        "snapshot_restore", "run_shell", "github_push_file", "write_skill"
     )
 
     fun cancel() { cancelRequested = true }
 
     private fun allowedFor(planOnly: Boolean): Set<String> {
-        val base = toolLib.enabledToolIds()
-        return if (planOnly) (base intersect planSafeTools) + alwaysAllowed else base + alwaysAllowed
+        var base = toolLib.enabledToolIds()
+        if (planOnly) base = base intersect planSafeTools
+        if (depth > 0) base = base - "spawn_agents"
+        return base + alwaysAllowed
     }
 
     private fun buildSystemPrompt(attachments: List<ChatAttachment>, planOnly: Boolean): String {
-        val enabled = toolLib.allTools().filter { it.enabled }
+        val enabled = toolLib.allTools().filter { it.enabled && (depth == 0 || it.id != "spawn_agents") }
         val toolLines = enabled.joinToString("\n") { "- ${it.id} (${it.category}): ${it.description} | args: ${it.paramsHint}" }
         val attInfo = if (attachments.isEmpty()) "" else {
             "\nFICHIERS JOINTS:\n" + attachments.joinToString("\n") { "- ${it.kind.uppercase()}: imports/${java.io.File(it.path).name}" }
@@ -47,6 +53,20 @@ class AgentEngine(
             projectConfig.workMode == WorkMode.REVIEW -> "MODE RÉVISER: l'utilisateur valide chaque création/modification/suppression avant exécution."
             else -> "MODE AUTO: applique les changements librement, arrête-toi seulement devant l'irréversible."
         }
+        val multiAgentHint = if (depth == 0) {
+            """
+MULTI-AGENTS (spawn_agents) :
+- Pour une tâche complexe, tu peux déléguer des sous-tâches à des sous-agents parallèles.
+- Chaque sous-agent utilise automatiquement une clé API différente (rotation).
+- Format: {"tool":"spawn_agents","args":{"tasks":[{"goal":"..."},{"goal":"..."}]}}
+- Maximum 4 sous-agents par appel.
+- Les sous-agents ne peuvent pas lancer d'autres sous-agents.
+- Utilise spawn_agents pour : créer plusieurs fichiers indépendants en parallèle, tester plusieurs approches simultanément, analyser plusieurs sources en même temps.
+""".trimIndent()
+        } else {
+            "Tu es un SOUS-AGENT (depth=$depth). Tu ne peux pas lancer d'autres sous-agents. Concentre-toi sur ta tâche assignée et termine rapidement."
+        }
+
         return """
 Tu es FazilBnAgent, agent de développement autonome (100% interne Android, sans Termux).
 
@@ -62,19 +82,30 @@ IMPORTS: imports/ (fichiers/images/vidéos envoyés par l'utilisateur)
 OUTILS ACTIVÉS (${enabled.size}/${toolLib.allTools().size}) :
 $toolLines
 
-CAPACITÉS MULTIMODALES (Agnes AI & consorts) :
-- Si le modèle actif est Agnes (agnes-3.0-flash / agnes-2.5-flash), tu peux tirer parti de :
-  * tool calling natif (format JSON strict ci-dessous)
-  * vision image et vidéo (déjà transmise par l'application)
-  * raisonnement long et planification multi-étapes
-- Pour une image jointe : décris-la, extrais le texte éventuel (OCR) ou reproduis le rendu en HTML/Canvas.
-- Pour une vidéo jointe : une image clé est extraite automatiquement ; demande `inspect_media` si besoin.
+$multiAgentHint
+
+CAPACITÉS MULTIMODALES :
+- Si le modèle actif est Agnes (agnes-3.0-flash / agnes-2.5-flash) : vision image/vidéo, tool calling natif, raisonnement long.
+- Pour une image jointe : décris-la, extrais le texte ou reproduis en HTML/Canvas.
+- Pour une vidéo jointe : une image clé est extraite automatiquement.
+
+SKILLS (compétences réutilisables) :
+- Utilise list_skills pour voir les compétences disponibles.
+- Utilise read_skill avant une tâche complexe (ex: html5_game, android_compose, js_bug_fix, self_improve).
+- Tu peux créer de nouvelles skills avec write_skill pour les réutiliser plus tard.
+
+GITHUB (accès direct au code de l'agent et aux projets) :
+- Le dépôt de l'agent est accessible via github_repo_tree / github_read_file / github_push_file.
+- Utilise github_read_file pour lire ton propre code source (AgentEngine.kt, ToolExecutor.kt, ToolLibrary.kt, AgentScreen.kt).
+- Utilise github_push_file pour proposer/appliquer des modifications (message de commit clair).
+- Ne modifie jamais de fichier sans avoir lu son contenu avant.
+- Pour l'auto-amélioration : lis d'abord le skill "self_improve" via read_skill.
 
 FORMAT STRICT (obligatoire, sans balises XML) :
 {"tool":"write_file","args":{"path":"snake/index.html","content":"..."}}
 - Un seul outil par étape.
 - Jamais de <tool_call>, jamais de texte avant/après un appel.
-- Après chaque appel, tu reçois "OBSERVATION (tool): ..." puis tu continues.
+- Après chaque appel tu reçois "OBSERVATION (tool): ..." et tu continues.
 - Quand tout est fini : texte commençant par "TERMINÉ:" + résumé court.
 
 RÈGLES CRÉATION / CORRECTION:
@@ -82,10 +113,9 @@ RÈGLES CRÉATION / CORRECTION:
 - Puis : run_verify kind="html", puis run_verify kind="html_run".
 - Si HTML_RUNTIME_ERRORS → corrige avec edit_file → re-teste.
 - Ne termine JAMAIS sans HTML_OK + HTML_RUNTIME_OK.
-- Utilise edit_file (find/replace) pour modifier un fichier existant (économise les tokens).
-- Pour tâches complexes (>5 étapes) : snapshot_create d'abord, puis procède par petits pas testés.
+- Utilise edit_file (find/replace) pour modifier un fichier existant.
+- Pour tâches complexes (>5 étapes) : snapshot_create d'abord.
 - Chemins relatifs uniquement (ex: "snake/index.html", "imports/photo.jpg").
-- Si l'utilisateur a importé des fichiers : inspecte imports/ avant d'agir.
 $attInfo
 """.trimIndent()
     }
@@ -116,6 +146,7 @@ $attInfo
         onSession(session)
         withContext(Dispatchers.IO) { history.setStatus(sid, "running") }
 
+        val isContinuation = existingSessionId != null && existingEvents.isNotEmpty()
         val effectivePlan = planOnly || projectConfig.workMode == WorkMode.PLAN
         val reviewMode = projectConfig.workMode == WorkMode.REVIEW && !effectivePlan
         val allowed = allowedFor(effectivePlan)
@@ -127,7 +158,7 @@ $attInfo
         val messages = mutableListOf<Pair<String, String>>()
         messages.add("system" to buildSystemPrompt(attachments, effectivePlan))
 
-        if (existingEvents.isNotEmpty() && !effectivePlan) {
+        if (isContinuation && !effectivePlan) {
             for (ev in existingEvents) {
                 when (ev.role) {
                     "assistant" -> messages.add("assistant" to summarizeForReplay(ev.content))
@@ -136,28 +167,39 @@ $attInfo
                     else -> {}
                 }
             }
-            messages.add("user" to "Reprends la tâche.\nOBJECTIF: ${session.goal}")
+            messages.add("user" to "NOUVEAU MESSAGE UTILISATEUR (poursuite de la tâche):\n$goal\n\nContinue le travail en tenant compte du contexte précédent.")
         } else {
             messages.add("user" to "OBJECTIF: $goal")
         }
         trimMessages(messages)
 
-        emit(sid, "system", if (effectivePlan) "Mode PLAN" else "Objectif", goal,
-            if (hasVisual) "Vision auto-activée" else null, onStep)
+        val startTitle = when {
+            effectivePlan -> "Mode PLAN"
+            isContinuation -> "Suite"
+            else -> "Objectif"
+        }
+        emit(sid, "system", startTitle, goal, if (hasVisual) "Vision auto-activée" else null, onStep)
 
-        val maxSteps = if (effectivePlan) 6 else 28
+        val steps = maxSteps
         var sameErrorCount = 0
         var lastErrorSig = ""
         var formatRetries = 0
 
-        for (step in 1..maxSteps) {
+        for (step in 1..steps) {
             if (cancelRequested) {
                 emit(sid, "error", "Annulé", "Annulé par l'utilisateur.", null, onStep)
                 withContext(Dispatchers.IO) { history.setStatus(sid, "cancelled") }
                 return "Annulé."
             }
             val res = withContext(Dispatchers.IO) {
-                router.ask(messages, modelId, 2048, requiredCapability, if (step == 1) attachments else emptyList())
+                router.ask(
+                    messages = messages,
+                    requestedModelId = modelId,
+                    maxTokens = 2048,
+                    requiredCapability = requiredCapability,
+                    attachments = if (step == 1) attachments else emptyList(),
+                    pinnedKeyId = pinnedKeyId
+                )
             }
             if (res.error != null) {
                 emit(sid, "error", "Erreur routeur", res.error, null, onStep)
@@ -201,7 +243,16 @@ $attInfo
             }
 
             emit(sid, "tool", "→ $toolName", truncForStorage(args.toString(2), 4000), null, onStep)
-            val obsRaw = withContext(Dispatchers.Default) { tools.execute(toolName, args) }
+
+            val obsRaw = if (toolName == "spawn_agents") {
+                val tasksArr = args.optJSONArray("tasks")
+                if (tasksArr == null) "ERREUR: tasks manquant"
+                else withContext(Dispatchers.Default) {
+                    SubAgentRunner(repo, router, tools, history, toolLib, projectConfig, depth).run(tasksArr)
+                }
+            } else {
+                withContext(Dispatchers.Default) { tools.execute(toolName, args) }
+            }
 
             var obs = obsRaw
             if (toolName == "list_files" && obs.contains("dossier introuvable", true)) {
@@ -230,7 +281,7 @@ $attInfo
             trimMessages(messages)
         }
 
-        val msg = "Limite de $maxSteps étapes atteinte."
+        val msg = "Limite de $steps étapes atteinte."
         emit(sid, "error", "Limite", msg, null, onStep)
         withContext(Dispatchers.IO) { history.setStatus(sid, "error") }
         return msg
@@ -251,6 +302,7 @@ $attInfo
             when (toolName) {
                 "write_file" -> { a.put("path", args.optString("path")); a.put("content", "... (${args.optString("content").length} car. écrits, omis)") }
                 "edit_file" -> { a.put("path", args.optString("path")); a.put("find", args.optString("find").take(200)); a.put("replace", args.optString("replace").take(200)) }
+                "github_push_file" -> { a.put("path", args.optString("path")); a.put("content", "... (${args.optString("content").length} car. omis)"); a.put("message", args.optString("message").take(200)) }
                 else -> { val it = args.keys(); while (it.hasNext()) { val k = it.next(); val v = args.opt(k); a.put(k, if (v is String) v.take(250) else v) } }
             }
             obj.put("args", a); obj.toString()
@@ -323,6 +375,14 @@ $attInfo
             c.contains("web_fetch") || c.contains("fetch_url") -> "web_fetch"
             c.contains("web_search") || c.contains("search_web") -> "web_search"
             c.contains("wiki") -> "wikipedia_search"
+            c.contains("spawn") || c.contains("subagent") || c.contains("delegate") -> "spawn_agents"
+            c.contains("list_skills") -> "list_skills"
+            c.contains("read_skill") -> "read_skill"
+            c.contains("write_skill") -> "write_skill"
+            c.contains("github_list_repos") -> "github_list_repos"
+            c.contains("github_repo_tree") || c.contains("repo_tree") -> "github_repo_tree"
+            c.contains("github_read_file") || c.contains("read_repo_file") -> "github_read_file"
+            c.contains("github_push_file") || c.contains("push_file") -> "github_push_file"
             else -> c
         }
     }
