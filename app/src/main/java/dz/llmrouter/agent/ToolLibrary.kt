@@ -47,7 +47,7 @@ class ToolLibrary(context: Context) {
         ToolSpec("web_fetch", "Lire page web", "Web", "Récupère le texte d'une URL", """{"url":"https://..."}"""),
         ToolSpec("web_search", "Recherche web", "Web", "Recherche DuckDuckGo Instant", """{"query":"..."}"""),
         ToolSpec("wikipedia_search", "Wikipédia", "Web", "Résumé Wikipédia (fr/en)", """{"query":"...","lang":"fr"}"""),
-        ToolSpec("weather", "Météo", "Web", "Météo actuelle via Open-Meteo", """{"city":"Alger"} ou {"lat":36.7,"lon":3.1}"""),
+        ToolSpec("weather", "Météo", "Web", "Météo actuelle via Open-Meteo", """{"city":"Alger"}"""),
         ToolSpec("currency", "Taux de change", "Web", "Convertir devise (Frankfurter)", """{"from":"EUR","to":"DZD","amount":100}"""),
         ToolSpec("http_request", "Requête HTTP brute", "Web", "GET/POST/etc vers n'importe quelle URL", """{"url":"https://...","method":"GET","headers":{},"body":""}"""),
 
@@ -61,6 +61,20 @@ class ToolLibrary(context: Context) {
 
         // Médias
         ToolSpec("inspect_media", "Info média", "Médias", "Dimensions / type / taille des images/vidéos", """{"path":"imports/photo.jpg"}"""),
+
+        // Skills
+        ToolSpec("list_skills", "Lister skills", "Skills", "Liste les compétences (intégrées + personnalisées)", """{}"""),
+        ToolSpec("read_skill", "Lire skill", "Skills", "Charge une compétence complète", """{"id":"html5_game"}"""),
+        ToolSpec("write_skill", "Créer skill", "Skills", "Enregistre une nouvelle compétence réutilisable", """{"id":"mon_skill","title":"...","category":"Custom","description":"...","content":"..."}"""),
+
+        // GitHub
+        ToolSpec("github_list_repos", "GitHub : mes dépôts", "GitHub", "Liste tes dépôts GitHub", """{}"""),
+        ToolSpec("github_repo_tree", "GitHub : arbre dépôt", "GitHub", "Liste les fichiers d'un dépôt (par défaut celui de l'agent)", """{"owner":"","repo":"","branch":"main"}"""),
+        ToolSpec("github_read_file", "GitHub : lire fichier", "GitHub", "Lit un fichier depuis GitHub", """{"owner":"","repo":"","path":"app/build.gradle.kts","branch":"main"}"""),
+        ToolSpec("github_push_file", "GitHub : modifier fichier", "GitHub", "Crée ou met à jour un fichier sur GitHub", """{"owner":"","repo":"","path":"README.md","content":"...","message":"...","branch":"main"}"""),
+
+        // Agents
+        ToolSpec("spawn_agents", "Sous-agents parallèles", "Agents", "Lance jusqu'à 4 sous-agents en parallèle, chacun avec sa propre clé API", """{"tasks":[{"goal":"..."},{"goal":"..."}]}"""),
 
         // Système
         ToolSpec("engine_status", "État moteur", "Système", "Info workspace & état interne", """{}"""),
