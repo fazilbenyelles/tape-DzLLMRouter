@@ -237,13 +237,14 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
         val isContinuation: Boolean
 
         if (active != null && !active.running.value) {
-            task = active
-            isContinuation = true
-            task.running.value = true
-            task.status.value = "running"
-            task.agent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
-                confirmationBridge.confirm(t, a)
-            }
+    task = active
+    isContinuation = true
+    task.running.value = true
+    task.status.value = "running"
+    task.agent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig, confirmTool = { t, a ->
+        confirmationBridge.confirm(t, a)
+    })
+}
         } else {
             val taskId = UUID.randomUUID().toString().take(8)
             task = AgentTask(
