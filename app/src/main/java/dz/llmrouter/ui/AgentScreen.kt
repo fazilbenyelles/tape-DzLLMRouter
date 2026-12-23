@@ -246,20 +246,20 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     })
 }
         } else {
-            val taskId = UUID.randomUUID().toString().take(8)
-            task = AgentTask(
-                id = taskId,
-                goal = goalText,
-                modelId = selectedModelId,
-                startedAt = System.currentTimeMillis(),
-                agent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
-                    confirmationBridge.confirm(t, a)
-                }
-            )
-            tasks.add(task)
-            activeTaskId = taskId
-            isContinuation = false
-        }
+    val taskId = UUID.randomUUID().toString().take(8)
+    task = AgentTask(
+        id = taskId,
+        goal = goalText,
+        modelId = selectedModelId,
+        startedAt = System.currentTimeMillis(),
+        agent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig, confirmTool = { t, a ->
+            confirmationBridge.confirm(t, a)
+        })
+    )
+    tasks.add(task)
+    activeTaskId = taskId
+    isContinuation = false
+}
 
         goal = ""
         pendingAttachments.clear()
