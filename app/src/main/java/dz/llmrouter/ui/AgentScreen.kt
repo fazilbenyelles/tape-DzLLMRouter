@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -55,8 +57,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -96,13 +96,10 @@ class AgentTask(
 
 class ConfirmationBridge {
     var pending by mutableStateOf<ConfirmationRequest?>(null)
-    private val mutex = Mutex()
 
     suspend fun confirm(tool: String, args: JSONObject): Boolean {
-        return mutex.withLock {
-            suspendCancellableCoroutine { cont ->
-                pending = ConfirmationRequest(tool, args, cont)
-            }
+        return suspendCancellableCoroutine { cont ->
+            pending = ConfirmationRequest(tool, args, cont)
         }
     }
 
@@ -159,6 +156,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
 
     val activeTask = tasks.firstOrNull { it.id == activeTaskId }
     val anyTaskRunning = tasks.any { it.running.value }
+    val activeEventsSize = activeTask?.events?.size ?: 0
 
     fun refreshStatus() {
         storageOk = ws.isReady()
@@ -222,9 +220,8 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
     LaunchedEffect(panel, sessionsTick) { if (panel == 2) sessions = withContext(Dispatchers.IO) { history.listSessions() } }
     LaunchedEffect(panel, healthTick) { if (panel == 3) health = withContext(Dispatchers.IO) { repo.getProviderHealthList() } }
     LaunchedEffect(panel, keysTick) { if (panel == 4) keys = withContext(Dispatchers.IO) { repo.listKeys() } }
-    LaunchedEffect(activeTask?.events?.size) {
-        val size = activeTask?.events?.size ?: 0
-        if (size > 0) listState.animateScrollToItem(size - 1)
+    LaunchedEffect(activeTask?.id, activeEventsSize) {
+        if (activeEventsSize > 0) listState.animateScrollToItem(activeEventsSize - 1)
     }
 
     fun startAgent() {
@@ -233,37 +230,51 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
         val atts = pendingAttachments.map { ChatAttachment(it.path, it.mime, it.kind) }
         val goalText = g.ifBlank { "Analyse et utilise les fichiers joints." }
 
-        val taskId = UUID.randomUUID().toString().take(8)
-        val taskAgent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
-            confirmationBridge.confirm(t, a)
+        val active = tasks.firstOrNull { it.id == activeTaskId }
+        if (active != null && active.running.value) return
+
+        val task: AgentTask
+        val isContinuation: Boolean
+
+        if (active != null && !active.running.value) {
+            task = active
+            isContinuation = true
+            task.running.value = true
+            task.status.value = "running"
+            task.agent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
+                confirmationBridge.confirm(t, a)
+            }
+        } else {
+            val taskId = UUID.randomUUID().toString().take(8)
+            task = AgentTask(
+                id = taskId,
+                goal = goalText,
+                modelId = selectedModelId,
+                startedAt = System.currentTimeMillis(),
+                agent = AgentEngine(repo, engine, tools, history, toolLib, projectConfig) { t, a ->
+                    confirmationBridge.confirm(t, a)
+                }
+            )
+            tasks.add(task)
+            activeTaskId = taskId
+            isContinuation = false
         }
 
-        val task = AgentTask(
-            id = taskId,
-            goal = goalText,
-            modelId = selectedModelId,
-            startedAt = System.currentTimeMillis(),
-            agent = taskAgent
-        )
-
-        tasks.add(task)
-        activeTaskId = taskId
         goal = ""
         pendingAttachments.clear()
 
         task.job = scope.launch {
             try {
-                taskAgent.runTask(
+                task.agent?.runTask(
                     goalInput = goalText,
                     modelId = selectedModelId,
-                    existingSessionId = null,
+                    existingSessionId = if (isContinuation) task.sessionId else null,
                     planOnly = currentWorkMode == WorkMode.PLAN,
                     attachments = atts,
                     onSession = { s -> task.sessionId = s.id },
                     onStep = { ev ->
                         task.events.add(ev)
                         if (ev.role == "observation" && isFileChangingTool(ev.title)) {
-                            refreshFiles()
                             filesTick++
                         }
                     }
@@ -273,12 +284,12 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                 task.status.value = "cancelled"
             } catch (e: Exception) {
                 task.status.value = "error"
-                task.events.add(AgentEvent(taskId, task.events.size, "error", "Exception", e.message ?: "inconnue", null))
+                task.events.add(AgentEvent(task.id, task.events.size, "error", "Exception", e.message ?: "inconnue", null))
             } finally {
                 task.running.value = false
                 sessionsTick++
                 refreshStatus()
-                refreshFiles()
+                filesTick++
             }
         }
     }
@@ -296,6 +307,36 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
         activeTaskId = null
         goal = ""
         pendingAttachments.clear()
+        tab = 0
+        panel = 0
+    }
+
+    fun openSession(s: AgentSession) {
+        val existing = tasks.firstOrNull { it.sessionId == s.id }
+        if (existing != null) {
+            activeTaskId = existing.id
+            panel = 0
+            tab = 0
+            return
+        }
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { history.loadSession(s.id) }
+            val task = AgentTask(
+                id = UUID.randomUUID().toString().take(8),
+                goal = s.goal,
+                modelId = s.modelId,
+                startedAt = s.createdAt,
+                running = mutableStateOf(false),
+                status = mutableStateOf(s.status),
+                sessionId = s.id
+            )
+            if (loaded != null) task.events.addAll(loaded.second)
+            tasks.add(task)
+            activeTaskId = task.id
+            panel = 0
+            tab = 0
+            goal = ""
+        }
     }
 
     Box(Modifier.fillMaxSize().background(ClaudeBg)) {
@@ -348,7 +389,6 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                 }
             }
 
-            // Task pills (si plusieurs tâches)
             if (panel == 0 && tasks.size > 1) {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -391,7 +431,7 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                                             Icon(Icons.Default.Android, null, tint = ClaudeMuted, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            val label = if (selectedModelId == "auto") "Tu es quel modèle ?"
+                                            val label = if (selectedModelId == "auto") "Auto · Agnes/Vision"
                                             else DefaultModels.find(selectedModelId)?.displayName ?: DefaultModels.parseDynamicId(selectedModelId)?.second ?: "Auto"
                                             Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ClaudeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
                                             Icon(Icons.Default.KeyboardArrowDown, null, tint = ClaudeMuted, modifier = Modifier.size(16.dp))
@@ -531,30 +571,14 @@ fun AgentScreen(repo: ProviderRepository, engine: FailoverEngine) {
                         }
                     }
 
-                    2 -> SessionsPanel(history, sessions, sessionsTick, { sessionsTick++ }, { s ->
-                        activeTaskId = null
-                        goal = s.goal
-                        tab = 0
-                        panel = 0
-                        scope.launch {
-                            val loaded = withContext(Dispatchers.IO) { history.loadSession(s.id) }
-                            if (loaded != null) {
-                                // display in a read-only "task" view
-                                val task = AgentTask(
-                                    id = UUID.randomUUID().toString().take(8),
-                                    goal = s.goal,
-                                    modelId = s.modelId,
-                                    startedAt = s.createdAt,
-                                    running = mutableStateOf(false),
-                                    status = mutableStateOf(s.status),
-                                    sessionId = s.id
-                                )
-                                task.events.addAll(loaded.second)
-                                tasks.add(task)
-                                activeTaskId = task.id
-                            }
-                        }
-                    }, { panel = 0 })
+                    2 -> SessionsPanel(
+                        history = history,
+                        sessions = sessions,
+                        tick = sessionsTick,
+                        onRefresh = { sessionsTick++ },
+                        onOpen = { s -> openSession(s) },
+                        onBack = { panel = 0 }
+                    )
                     3 -> HealthPanel(health, { healthTick++ }, { panel = 0 }, repo, engine, scope)
                     4 -> KeysPanel(keys, context, uriHandler, repo, engine, scope, { keysTick++ }, { showAddKeyDialog = true }, { panel = 0 })
                     5 -> ForgePanel(toolLib, onBack = { panel = 0 })
@@ -768,33 +792,61 @@ private fun ModelPickerDialog(
 }
 
 @Composable
+private fun SelectableText(
+    text: String,
+    color: Color = ClaudeText,
+    fontSize: TextUnit = 12.sp,
+    fontFamily: FontFamily = FontFamily.Monospace
+) {
+    SelectionContainer {
+        Text(text, fontSize = fontSize, color = color, fontFamily = fontFamily)
+    }
+}
+
+@Composable
 private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+
+    fun copyContent() {
+        clipboard.setText(AnnotatedString(event.content))
+    }
+
     when (event.role) {
         "system" -> {
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Text(event.title.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ClaudeMuted, letterSpacing = 1.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(event.title.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ClaudeMuted, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { copyContent() }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.ContentCopy, "Copier", tint = ClaudeMuted, modifier = Modifier.size(14.dp))
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Surface(shape = RoundedCornerShape(16.dp), color = ClaudeUserBubble, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        Text(event.content, fontSize = 14.sp, color = ClaudeText)
+                        SelectableText(event.content, ClaudeText, 14.sp, FontFamily.Default)
                         if (!event.meta.isNullOrBlank()) { Spacer(Modifier.height(4.dp)); Text(event.meta, fontSize = 11.sp, color = ClaudeAccent) }
                     }
                 }
             }
         }
         "assistant" -> {
-            Surface(shape = RoundedCornerShape(16.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth().clickable { onToggle() }) {
+            Surface(shape = RoundedCornerShape(16.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AutoAwesome, null, tint = ClaudeAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(event.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ClaudeText, modifier = Modifier.weight(1f))
-                        Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = ClaudeMuted, modifier = Modifier.size(18.dp))
+                        IconButton(onClick = { copyContent() }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.ContentCopy, "Copier", tint = ClaudeMuted, modifier = Modifier.size(14.dp))
+                        }
+                        IconButton(onClick = onToggle, modifier = Modifier.size(24.dp)) {
+                            Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = ClaudeMuted, modifier = Modifier.size(18.dp))
+                        }
                     }
                     if (!event.meta.isNullOrBlank()) { Spacer(Modifier.height(2.dp)); Text(event.meta, fontSize = 11.sp, color = ClaudeMuted) }
                     Spacer(Modifier.height(8.dp))
                     val body = if (expanded) event.content else event.content.take(360) + if (event.content.length > 360) "\n…" else ""
-                    Text(body, fontSize = 13.sp, color = ClaudeText, fontFamily = FontFamily.Monospace)
+                    SelectableText(body, ClaudeText, 13.sp, FontFamily.Monospace)
                 }
             }
         }
@@ -805,11 +857,14 @@ private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () 
                     Spacer(Modifier.width(8.dp))
                     Text(event.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ClaudeText, modifier = Modifier.weight(1f))
                     Text(event.content.replace("\n", " ").take(50), fontSize = 11.sp, color = ClaudeMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { copyContent() }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.ContentCopy, "Copier", tint = ClaudeMuted, modifier = Modifier.size(14.dp))
+                    }
                 }
             }
         }
         "observation" -> {
-            Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth().clickable { onToggle() }) {
+            Surface(shape = RoundedCornerShape(14.dp), color = ClaudeSurface, border = BorderStroke(1.dp, ClaudeBorder), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val isErr = event.content.contains("ERREUR", true) || event.content.contains("KO", true) || event.content.contains("RUNTIME_ERRORS", true)
@@ -817,12 +872,16 @@ private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () 
                         Spacer(Modifier.width(8.dp))
                         Text(event.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ClaudeText, modifier = Modifier.weight(1f))
                         if (!event.meta.isNullOrBlank()) Text(event.meta, fontSize = 10.sp, color = ClaudeMuted)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = ClaudeMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { copyContent() }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.ContentCopy, "Copier", tint = ClaudeMuted, modifier = Modifier.size(14.dp))
+                        }
+                        IconButton(onClick = onToggle, modifier = Modifier.size(24.dp)) {
+                            Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = ClaudeMuted, modifier = Modifier.size(16.dp))
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                     val show = if (expanded) event.content else event.content.take(240) + if (event.content.length > 240) "\n…" else ""
-                    Text(show, fontSize = 12.sp, color = if (event.content.contains("ERREUR", true)) ClaudeError else ClaudeText, fontFamily = FontFamily.Monospace)
+                    SelectableText(show, if (event.content.contains("ERREUR", true)) ClaudeError else ClaudeText, 12.sp, FontFamily.Monospace)
                 }
             }
         }
@@ -832,19 +891,27 @@ private fun ClaudeEventBlock(event: AgentEvent, expanded: Boolean, onToggle: () 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.CheckCircle, null, tint = ClaudeSuccess, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(event.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ClaudeText)
+                        Text(event.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ClaudeText, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { copyContent() }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.ContentCopy, "Copier", tint = ClaudeMuted, modifier = Modifier.size(14.dp))
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(event.content, fontSize = 14.sp, color = ClaudeText)
+                    SelectableText(event.content, ClaudeText, 14.sp, FontFamily.Default)
                 }
             }
         }
         else -> {
             Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFFFEF2F2), border = BorderStroke(1.dp, Color(0xFFFECACA)), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
-                    Text(event.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ClaudeError)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(event.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ClaudeError, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { copyContent() }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.ContentCopy, "Copier", tint = ClaudeMuted, modifier = Modifier.size(14.dp))
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
-                    Text(event.content, fontSize = 12.sp, color = ClaudeError, fontFamily = FontFamily.Monospace)
+                    SelectableText(event.content, ClaudeError, 12.sp, FontFamily.Monospace)
                 }
             }
         }
@@ -918,7 +985,7 @@ private fun PreviewDialog(file: File, ws: LocalWorkspace, onDismiss: () -> Unit,
                         }
                         else -> {
                             val text = remember(file.absolutePath) { runCatching { file.readText().take(12000) }.getOrDefault("(binaire)") }
-                            Text(text, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = ClaudeText, modifier = Modifier.fillMaxSize())
+                            SelectableText(text, ClaudeText, 12.sp, FontFamily.Monospace)
                         }
                     }
                 }
@@ -941,68 +1008,137 @@ private fun SessionsPanel(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("Tous") }
+    var renameTarget by remember { mutableStateOf<AgentSession?>(null) }
+    var renameValue by remember { mutableStateOf("") }
 
-    val filtered = remember(query, sessions) {
-        if (query.isBlank()) sessions
-        else sessions.filter { it.title.contains(query, true) || it.goal.contains(query, true) }
+    val filtered = remember(query, filter, sessions) {
+        sessions.filter { s ->
+            val matchQuery = query.isBlank() || s.title.contains(query, true) || s.goal.contains(query, true)
+            val matchFilter = when (filter) {
+                "Terminé" -> s.status == "done"
+                "Erreur" -> s.status == "error"
+                "Plan" -> s.status == "plan"
+                "Annulé" -> s.status == "cancelled"
+                else -> true
+            }
+            matchQuery && matchFilter
+        }
     }
     val grouped = remember(filtered) { groupSessionsByDate(filtered) }
 
-    Column(Modifier.fillMaxSize().background(ClaudeBg)) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
-            Text("Historique (${sessions.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Rechercher dans l'historique…", color = ClaudeMuted, fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, null, tint = ClaudeMuted) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp)
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    if (query.isNotBlank()) "Aucun résultat pour « $query »" else "Aucune session.",
-                    color = ClaudeMuted
-                )
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(ClaudeBg)) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = ClaudeText) }
+                Text("Historique (${sessions.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ClaudeText, modifier = Modifier.weight(1f))
             }
-        } else {
-            LazyColumn(
-                Modifier.weight(1f).padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Rechercher dans l'historique…", color = ClaudeMuted, fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = ClaudeMuted) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                grouped.forEach { (groupLabel, list) ->
-                    item(key = "h_$groupLabel") {
+                listOf("Tous", "Terminé", "Erreur", "Plan", "Annulé").forEach { f ->
+                    val selected = filter == f
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) ClaudeAccent else ClaudeSurface,
+                        border = BorderStroke(1.dp, if (selected) ClaudeAccent else ClaudeBorder),
+                        modifier = Modifier.clickable { filter = f }
+                    ) {
                         Text(
-                            groupLabel.uppercase(),
+                            f,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ClaudeMuted,
-                            letterSpacing = 1.sp,
-                            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
-                        )
-                    }
-                    items(list, key = { it.id }) { s ->
-                        SessionCard(
-                            s = s,
-                            onOpen = { onOpen(s) },
-                            onCopy = {
-                                clipboard.setText(AnnotatedString(history.exportSession(s.id)))
-                                Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show()
-                            },
-                            onDelete = { history.deleteSession(s.id); onRefresh() }
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) Color.White else ClaudeText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
             }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (filtered.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (query.isNotBlank() || filter != "Tous") "Aucun résultat" else "Aucune session.",
+                        color = ClaudeMuted
+                    )
+                }
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    grouped.forEach { (groupLabel, list) ->
+                        item(key = "h_$groupLabel") {
+                            Text(
+                                "${groupLabel.uppercase()} · ${list.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ClaudeMuted,
+                                letterSpacing = 1.sp,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+                            )
+                        }
+                        items(list, key = { it.id }) { s ->
+                            SessionCard(
+                                s = s,
+                                onOpen = { onOpen(s) },
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(history.exportSession(s.id)))
+                                    Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show()
+                                },
+                                onRename = {
+                                    renameTarget = s
+                                    renameValue = s.title
+                                },
+                                onDelete = { history.deleteSession(s.id); onRefresh() }
+                            )
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+        }
+
+        renameTarget?.let { s ->
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                title = { Text("Renommer la session") },
+                text = {
+                    OutlinedTextField(
+                        value = renameValue,
+                        onValueChange = { renameValue = it },
+                        label = { Text("Titre") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        history.renameSession(s.id, renameValue.trim().ifBlank { s.title })
+                        renameTarget = null
+                        onRefresh()
+                    }) { Text("Renommer", color = ClaudeAccent) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameTarget = null }) { Text("Annuler") }
+                }
+            )
         }
     }
 }
@@ -1012,6 +1148,7 @@ private fun SessionCard(
     s: AgentSession,
     onOpen: () -> Unit,
     onCopy: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     val statusColor = when (s.status) {
@@ -1061,10 +1198,13 @@ private fun SessionCard(
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onOpen, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                    Text("Ouvrir", color = ClaudeAccent, fontSize = 12.sp)
+                    Text("Ouvrir / Continuer", color = ClaudeAccent, fontSize = 12.sp)
                 }
                 TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                     Text("Copier", color = ClaudeMuted, fontSize = 12.sp)
+                }
+                TextButton(onClick = onRename, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text("Renommer", color = ClaudeMuted, fontSize = 12.sp)
                 }
                 TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                     Text("Supprimer", color = ClaudeError, fontSize = 12.sp)
@@ -1215,7 +1355,7 @@ private fun AddKeyDialog(repo: ProviderRepository, uriHandler: androidx.compose.
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Libellé (ex: perso, boulot)", fontSize = 12.sp) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Spacer(Modifier.height(6.dp))
-                    Text("Vous pouvez ajouter plusieurs clés pour le même fournisseur (rotation automatique).", fontSize = 10.sp, color = ClaudeMuted)
+                    Text("Vous pouvez ajouter plusieurs clés pour le même fournisseur (rotation automatique + sous-agents).", fontSize = 10.sp, color = ClaudeMuted)
                 }
             }
         },
