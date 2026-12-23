@@ -73,7 +73,8 @@ class FailoverEngine(
         requestedModelId: String? = null,
         maxTokens: Int = 1024,
         requiredCapability: String? = null,
-        attachments: List<ChatAttachment> = emptyList()
+        attachments: List<ChatAttachment> = emptyList(),
+        pinnedKeyId: String? = null
     ): FailoverResult {
         val selectedId = requestedModelId ?: repo.getSelectedModelId()
         val explicit = selectedId != "auto"
@@ -97,16 +98,22 @@ class FailoverEngine(
             val baseUrl = repo.getProviderCustomUrl(provider.id)?.takeIf { it.isNotBlank() } ?: provider.baseUrl
             if (baseUrl.isBlank()) { lastError = "${provider.name}: URL manquante"; continue }
 
-            val activeKeys = repo.getActiveKeysForProvider(provider.id)
+            val normalKeys = repo.getActiveKeysForProvider(provider.id)
+            val orderedKeys: List<ApiKeyEntry> = if (!pinnedKeyId.isNullOrBlank()) {
+                val pinned = normalKeys.firstOrNull { it.id == pinnedKeyId }
+                if (pinned != null) listOf(pinned) + normalKeys.filter { it.id != pinnedKeyId }
+                else normalKeys
+            } else normalKeys
+
             val toTry: List<ApiKeyEntry?> = when {
                 !provider.requiresKey -> listOf(null)
-                activeKeys.isEmpty() -> {
+                orderedKeys.isEmpty() -> {
                     val soonest = repo.getSoonestCooldownSec(provider.id)
                     val msg = if (soonest > 0) "${provider.name}: toutes les clés en cooldown (${soonest}s)"
                     else "${provider.name}: aucune clé active"
                     attempts.add(msg); lastError = msg; continue
                 }
-                else -> activeKeys.take(4)
+                else -> orderedKeys.take(4)
             }
 
             for (entry in toTry) {
